@@ -66,7 +66,12 @@ class RoPEViT(nn.Module):
         if positions is None:
             positions = torch.arange(N, device=x.device).expand(B, N)
         rope = self.rope_table[positions][:, None].to(x.dtype)  # (B, 1, N, 2 * head_dim): broadcast over heads
-        mask = None if attention_mask is None else attention_mask.bool()[:, None, None, :]
+        if attention_mask is None:
+            mask = None
+        elif attention_mask.ndim == 2:
+            mask = attention_mask.bool()[:, None, None, :]
+        else:
+            mask = attention_mask.bool()
         layers = []
         for i, blk in enumerate(self.blocks):
             if self.grad_checkpointing and self.training and torch.is_grad_enabled():

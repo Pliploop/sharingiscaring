@@ -409,12 +409,15 @@ class MRePRConfig:
     repr_cosine: bool = False  # L2-normalize R_I, R_T with learnable scale
     text_label_smoothing: float = 0.0  # mild smoothing on G_T CE to bound contradiction nats
     mar_pmi_all_masked: bool = False  # average T->I MAR PMI over all masked slots ~keep_b
+    causal_text_enc: bool = False  # use causal text encoder E_T for exact RePR prefix telescoping
     w_gen_text: float = 1.0
     w_gen_media: float = 1.0
     w_i2t: float = 0.05
     w_t2i: float = 0.05
     w_i2i: float = 0.01
     w_t2t: float = 0.0
+    w_vocab_pmi: float = 0.0  # orthogonal KL-weighted in-batch content VocabPMI loss (combinable with any K!)
+    w_inc_i2t: float = 0.0  # RePR bootstrapped incremental cross-modal <R_I(A_I), R_T(t_<=k) - R_T(t_<k)>
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
@@ -539,6 +542,12 @@ class MultimodalRePR(nn.Module):
         B, L = text_ids.shape
         x = self.text_emb(text_ids)
         pos = torch.arange(1, L + 1, device=text_ids.device).expand(B, L)
+        if self.cfg.causal_text_enc:
+            tril = torch.tril(torch.ones((L, L), dtype=torch.bool, device=text_ids.device))
+            # (B, 1, L, L): position q attends to k <= q where k is valid (or self if padded to avoid NaN softmax)
+            key_ok = text_mask[:, None, None, :] | torch.eye(L, dtype=torch.bool, device=text_ids.device)[None, None]
+            attn_mask = tril[None, None, :, :] & key_ok
+            return self.text_encoder(x, attention_mask=attn_mask, positions=pos)
         return self.text_encoder(x, attention_mask=text_mask, positions=pos)
 
     def encode_media(self, patches: torch.Tensor, keep: torch.Tensor | None = None) -> torch.Tensor:
@@ -550,7 +559,12 @@ class MultimodalRePR(nn.Module):
     def encode_text(self, text_ids: torch.Tensor, text_mask: torch.Tensor) -> torch.Tensor:
         """Fast cross-modal text representation R_T^cm (B, repr_dim)."""
         toks = self._encode_text_tokens(text_ids, text_mask)
-        pooled = masked_mean_pool(toks, text_mask)
+        if self.cfg.causal_text_enc:
+            # Last valid token holds the full telescoped prefix R_T(t_<=L)!
+            last_idx = (text_mask.sum(dim=1) - 1).clamp(min=0)
+            pooled = toks[torch.arange(toks.size(0), device=toks.device), last_idx]
+        else:
+            pooled = masked_mean_pool(toks, text_mask)
         return self.repr_text_cm(pooled)
 
     def _normalize_pmi(self, raw_sum: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
@@ -765,81 +779,88 @@ class MultimodalRePR(nn.Module):
         m_feat = media_toks_cm.detach() if cfg.detach_enc_for_repr else media_toks_cm
         t_feat = text_toks.detach() if cfg.detach_enc_for_repr else text_toks
         r_i = self.repr_media_cm(masked_mean_pool(m_feat, media_valid_cm))  # (B, d)
-        r_t = self.repr_text_cm(masked_mean_pool(t_feat, text_mask))  # (B, d)
+        if cfg.causal_text_enc:
+            last_idx = (text_mask.sum(dim=1) - 1).clamp(min=0)
+            r_t = self.repr_text_cm(t_feat[torch.arange(B, device=device), last_idx])
+        else:
+            r_t = self.repr_text_cm(masked_mean_pool(t_feat, text_mask))  # (B, d)
         if cfg.repr_cosine:
             r_i_sc = F.normalize(r_i, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
             r_t_sc = F.normalize(r_t, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
         else:
             r_i_sc, r_t_sc = r_i, r_t
 
-        # Truly negative-free Vocab-Level Counterfactual PMI mode (zero cross-sample pairs!)
-        if cfg.repr_loss_type == "vocab_pmi":
-            loss_i2t = patches.new_zeros(())
-            if cfg.w_i2t > 0:
-                with torch.no_grad():
-                    # Position-0 empty-prefix distribution gives exact marginal PMI(I_i, v) for EVERY vocab token v!
-                    if cfg.text_mode == "ar":
-                        l_c = F.log_softmax(
-                            self.text_gen.forward_logits(
-                                text_ids[:, :1], text_mask[:, :1], media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
-                            )[:, 0, :].float(),
-                            dim=-1,
-                        )
-                        l_u = F.log_softmax(
-                            self.text_gen.forward_logits(text_ids[:, :1], text_mask[:, :1], media_mem=None)[:, 0, :].float(),
-                            dim=-1,
-                        )
-                    else:
-                        all_m = torch.full((B, 1), cfg.mask_token_id, dtype=torch.long, device=device)
-                        one_v = torch.ones((B, 1), dtype=torch.bool, device=device)
-                        l_c = F.log_softmax(
-                            self.text_gen.forward_logits(
-                                all_m, one_v, media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
-                            )[:, 0, :].float(),
-                            dim=-1,
-                        )
-                        l_u = F.log_softmax(
-                            self.text_gen.forward_logits(all_m, one_v, media_mem=None)[:, 0, :].float(),
-                            dim=-1,
-                        )
-                    pmi_vocab = l_c - l_u  # (B, V)
-                # Supervise non-special vocab tokens (3..V-1); subsample if huge BPE vocab
-                cand_v = torch.arange(3, cfg.vocab_size, device=device)
+        # 4a-vocab. Orthogonal KL-weighted In-Batch Content VocabPMI (strictly matched pairs, works on boilerplate + large V!)
+        loss_vocab_pmi = patches.new_zeros(())
+        if cfg.w_vocab_pmi > 0 or cfg.repr_loss_type == "vocab_pmi":
+            with torch.no_grad():
+                if cfg.text_mode == "ar":
+                    lc_all = F.log_softmax(
+                        self.text_gen.forward_logits(
+                            text_ids, text_mask, media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
+                        ).float(),
+                        dim=-1,
+                    )
+                    lu_all = F.log_softmax(
+                        self.text_gen.forward_logits(text_ids, text_mask, media_mem=None).float(),
+                        dim=-1,
+                    )
+                else:
+                    all_m = torch.where(text_mask, torch.full_like(text_ids, cfg.mask_token_id), text_ids)
+                    lc_all = F.log_softmax(
+                        self.text_gen.forward_logits(
+                            all_m, text_mask, media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
+                        ).float(),
+                        dim=-1,
+                    )
+                    lu_all = F.log_softmax(
+                        self.text_gen.forward_logits(all_m, text_mask, media_mem=None).float(),
+                        dim=-1,
+                    )
+                # Automatic content-position weighting via KL(P(v|t_<k, I) || P(v|t_<k)):
+                # Boilerplate/stopword positions have KL ~ 0; image-grounded content positions have KL >> 0!
+                p_c = lc_all.exp()
+                kl_pos = (p_c * (lc_all - lu_all)).sum(dim=-1) * text_mask.float()  # (B, L)
+                w_pos = kl_pos / kl_pos.sum(dim=1, keepdim=True).clamp(min=1e-6)  # (B, L)
+                # Candidate vocab = unique valid tokens actually observed in this batch (no wasted unused tokens!)
+                batch_toks = torch.unique(text_ids[text_mask])
+                cand_v = batch_toks[batch_toks >= 3]
                 if cand_v.numel() > 256:
-                    # Top-64 highest-PMI tokens across the batch + 192 random vocab tokens
-                    top_v = pmi_vocab[:, 3:].max(dim=0).values.topk(64).indices + 3
-                    rand_v = torch.randint(3, cfg.vocab_size, (192,), device=device)
-                    cand_v = torch.unique(torch.cat([top_v, rand_v]))
-                v_ids = cand_v[:, None]  # (V_sub, 1)
+                    # Keep top-256 highest-variance/max-PMI in-batch tokens
+                    pmi_cand_tmp = (w_pos[:, :, None] * (lc_all[:, :, cand_v] - lu_all[:, :, cand_v])).sum(dim=1)
+                    keep_top = pmi_cand_tmp.max(dim=0).values.topk(256).indices
+                    cand_v = cand_v[keep_top]
+                pmi_v = (w_pos[:, :, None] * (lc_all[:, :, cand_v] - lu_all[:, :, cand_v])).sum(dim=1)  # (B, V_b)
+            if cand_v.numel() >= 2:
+                v_ids = cand_v[:, None]
                 v_mask = torch.ones_like(v_ids, dtype=torch.bool)
-                r_t_v = self.encode_text(v_ids, v_mask)  # (V_sub, d)
+                r_t_v = self.encode_text(v_ids, v_mask)
                 if cfg.repr_cosine:
                     r_t_v = F.normalize(r_t_v, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
-                pred_v = r_i_sc @ r_t_v.T  # (B, V_sub)
-                tgt_v = pmi_vocab[:, cand_v]  # (B, V_sub)
-                # Clipped-PMI MSE + row-wise KL over vocab tokens (zero negative captions!)
-                q_v = F.softmax(tgt_v / cfg.kl_temp, dim=-1)
-                kl_v = -(q_v * (F.log_softmax(pred_v, dim=-1) - F.log_softmax(tgt_v / cfg.kl_temp, dim=-1))).sum(-1).mean()
-                loss_i2t = F.mse_loss(pred_v, tgt_v.clamp(min=cfg.pmi_floor)) + kl_v
-                losses["pmi_i2t_pos"] = tgt_v.max(dim=1).values.mean().detach()
-                losses["pmi_i2t_neg"] = tgt_v.min(dim=1).values.mean().detach()
+                pred_v = r_i_sc @ r_t_v.T  # (B, V_b)
+                q_v = F.softmax(pmi_v / cfg.kl_temp, dim=-1)
+                kl_v = -(q_v * (F.log_softmax(pred_v, dim=-1) - F.log_softmax(pmi_v / cfg.kl_temp, dim=-1))).sum(-1).mean()
+                loss_vocab_pmi = F.mse_loss(pred_v, pmi_v.clamp(min=cfg.pmi_floor)) + kl_v
+                losses["vocab_pmi_max"] = pmi_v.max(dim=1).values.mean().detach()
+        losses["repr_vocab_pmi"] = loss_vocab_pmi
+
+        # If legacy repr_loss_type=="vocab_pmi" with w_vocab_pmi==0, route through loss_i2t for backwards compat
+        if cfg.repr_loss_type == "vocab_pmi":
+            loss_i2t = loss_vocab_pmi if cfg.w_i2t > 0 else patches.new_zeros(())
             losses["repr_i2t"] = loss_i2t
             loss_t2i = patches.new_zeros(())
             losses["repr_t2i"] = loss_t2i
+            loss_inc_i2t = patches.new_zeros(())
+            losses["repr_inc_i2t"] = loss_inc_i2t
             pair_idx, block_g = None, 0
         else:
             pair_idx, block_g = self._build_pair_indices(B, device)
             if block_g >= 2:
-                # Reorder rows into contiguous G x G blocks so reshape(B//G, G, G) is exact square blocks!
-                # Each block's row order matches its own pair_idx[0] columns!
                 G = block_g
-                perm = pair_idx.reshape(B, G)
-                # Recover the unique block ordering: group identical rows cleanly by first using a direct perm
                 row_perm = torch.randperm(B, device=device)
                 blocks = row_perm.reshape(B // G, G)
-                # Re-index everything in block order: row (b, r) compares against texts blocks[b, :]
-                r_i_ord = r_i_sc[row_perm]  # (B, d)
-                pair_idx = blocks.repeat_interleave(G, dim=0)  # (B, G): row_perm[k] sees its own G-block!
+                r_i_ord = r_i_sc[row_perm]
+                pair_idx = blocks.repeat_interleave(G, dim=0)
                 pred_cm = torch.einsum("bd,bcd->bc", r_i_ord, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()[row_perm]
                 media_valid_ord = media_valid_cm[row_perm]
@@ -848,6 +869,7 @@ class MultimodalRePR(nn.Module):
                 patches_ord = patches[row_perm]
                 target_p_ord = target_p[row_perm]
             else:
+                r_i_ord = r_i_sc
                 pred_cm = torch.einsum("bd,bcd->bc", r_i_sc, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()
                 media_valid_ord = media_valid_cm
@@ -857,7 +879,7 @@ class MultimodalRePR(nn.Module):
                 target_p_ord = target_p
             C = pair_idx.size(1)
 
-            # 4a. I -> T PMI regression / KL distillation (exact discrete nats)
+            # 4a. I -> T full-caption PMI regression / KL distillation
             loss_i2t = patches.new_zeros(())
             if cfg.w_i2t > 0:
                 pmi_i2t = self._estimate_i2t_pmi_pairs(
@@ -874,12 +896,34 @@ class MultimodalRePR(nn.Module):
                         losses["pmi_i2t_neg"] = pmi_i2t[:, 1:].mean().detach()
             losses["repr_i2t"] = loss_i2t
 
+            # 4a-inc. RePR Causal Incremental Cross-Modal: <R_I(A_I), R_T(t_<=k) - R_T(t_<k)> ~= PMI(A_I, t_k | t_<k)
+            loss_inc_i2t = patches.new_zeros(())
+            if cfg.w_inc_i2t > 0:
+                assert cfg.causal_text_enc and cfg.text_mode == "ar", "w_inc_i2t requires causal_text_enc=True, text_mode='ar'"
+                with torch.no_grad():
+                    lp_u_tok = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None)  # (B, L)
+                    flat_t = pair_idx.reshape(-1)
+                    mem_rep = media_toks_ord.repeat_interleave(C, dim=0)
+                    val_rep = media_valid_ord.repeat_interleave(C, dim=0)
+                    lp_c_tok = self.text_gen.ar_log_probs(
+                        text_ids[flat_t], text_mask[flat_t], media_mem=mem_rep, media_valid=val_rep
+                    ).reshape(B, C, L)
+                    pmi_tok = (lp_c_tok - lp_u_tok[pair_idx]).clamp(min=cfg.pmi_floor)  # (B, C, L)
+                r_t_prefix = self.repr_text_cm(t_feat)  # (B, L, d) — R_T(t_<=k)
+                r_t_prev = torch.cat([torch.zeros_like(r_t_prefix[:, :1]), r_t_prefix[:, :-1]], dim=1)
+                delta_rt = r_t_prefix - r_t_prev  # (B, L, d): exact telescoping increments!
+                # Dot product (B, C, L)
+                pred_tok = torch.einsum("bd,bcld->bcl", r_i_ord, delta_rt[pair_idx])
+                m_tok = text_mask[pair_idx].float()
+                loss_inc_i2t = ((pred_tok - pmi_tok).pow(2) * m_tok).sum() / m_tok.sum().clamp(min=1.0)
+            losses["repr_inc_i2t"] = loss_inc_i2t
+
             # 4b. T -> I PMI regression / KL (continuous MAR weighted PMI, calibrated by gamma)
             loss_t2i = patches.new_zeros(())
             if cfg.w_t2i > 0:
                 with torch.no_grad():
                     txt_d = text_toks.detach()
-                    dec_b0 = self.media_gen.decode_slots(enc_b_ord, keep_b_ord, text_mem=None)  # (B, N, D_dec)
+                    dec_b0 = self.media_gen.decode_slots(enc_b_ord, keep_b_ord, text_mem=None)
                     flat_t = pair_idx.reshape(-1)
                     enc_b_rep = enc_b_ord.repeat_interleave(C, dim=0)
                     keep_b_rep = keep_b_ord.repeat_interleave(C, dim=0)
@@ -888,20 +932,19 @@ class MultimodalRePR(nn.Module):
                     ).reshape(B, C, N, -1)
 
                     if cfg.mar_pmi_all_masked:
-                        # Average MAR PMI over ALL masked patches ~keep_b (shared (t, eps) across all C texts!)
                         t_mc = sample_logit_normal_t(
                             (B * N, cfg.mar_n_mc), mu=cfg.mar_t_mu, sigma=cfg.mar_t_sigma, device=device
                         )
                         eps_mc = torch.randn((B * N, cfg.mar_n_mc, cfg.patch_dim), device=device, dtype=patches.dtype)
                         pmi_cols = []
-                        masked_w = (~keep_b_ord).float()  # (B, N)
+                        masked_w = (~keep_b_ord).float()
                         denom = masked_w.sum(dim=1).clamp(min=1.0)
                         for c_idx in range(C):
                             pmi_p = self.media_gen.estimate_pmi(
                                 patches_ord, dec_bt_pairs[:, c_idx], dec_b0, n_mc=cfg.mar_n_mc, shared_t_eps=(t_mc, eps_mc)
-                            )  # (B, N)
+                            )
                             pmi_cols.append((pmi_p * masked_w).sum(dim=1) / denom)
-                        pmi_t2i = torch.stack(pmi_cols, dim=1)  # (B, C)
+                        pmi_t2i = torch.stack(pmi_cols, dim=1)
                     else:
                         b_ar = torch.arange(B, device=device)
                         p_tgt = patches_ord[b_ar, target_p_ord]
@@ -912,7 +955,7 @@ class MultimodalRePR(nn.Module):
                             c1_p,
                             c0_p[:, None, :].expand(B, C, -1),
                             n_mc=cfg.mar_n_mc,
-                        )  # (B, C)
+                        )
                 gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
                 loss_t2i = self._cm_repr_loss(gamma * pred_cm, pmi_t2i, block_g)
                 if block_g >= 2:
@@ -958,7 +1001,14 @@ class MultimodalRePR(nn.Module):
         total = (
             cfg.w_gen_text * loss_gen_text
             + cfg.w_gen_media * loss_gen_media
-            + repr_weight_scale * (cfg.w_i2t * loss_i2t + cfg.w_t2i * loss_t2i + cfg.w_i2i * loss_i2i)
+            + repr_weight_scale
+            * (
+                cfg.w_i2t * loss_i2t
+                + cfg.w_t2i * loss_t2i
+                + cfg.w_i2i * loss_i2i
+                + (cfg.w_vocab_pmi * loss_vocab_pmi if cfg.repr_loss_type != "vocab_pmi" else 0.0)
+                + cfg.w_inc_i2t * loss_inc_i2t
+            )
         )
         losses["total"] = total
         return losses

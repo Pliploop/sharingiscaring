@@ -101,3 +101,23 @@ def test_mrepr_stage0b_repr_loss_modes():
         out["total"].backward()
         s = model.fast_similarity(patches, text_ids, text_mask)
         assert s.shape == (6, 6) and torch.isfinite(s).all()
+
+
+def test_mrepr_kl_vocab_combo_and_causal_incremental():
+    """Verify orthogonal w_vocab_pmi combo + causal RePR incremental cross-modal telescoping."""
+    patches, text_ids, text_mask = _make_batch(B=6)
+    cfg = MRePRConfig(
+        patch_dim=16, num_patches=8, grid=(2, 4), vocab_size=64, max_text_len=12,
+        enc_dim=32, enc_depth=1, enc_heads=4, repr_dim=16,
+        mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4, flow_width=64, flow_depth=1,
+        mar_n_mc=4, text_mode="ar", text_dec_depth=1, text_dec_heads=4,
+        k_neg=2, repr_loss_type="clipped_mse", repr_cosine=False, causal_text_enc=True,
+        w_gen_text=1.0, w_gen_media=0.0, w_i2t=0.5, w_vocab_pmi=0.5, w_inc_i2t=0.5, w_t2i=0.0, w_i2i=0.0,
+    )
+    model = MultimodalRePR(cfg)
+    out = model(patches, text_ids, text_mask)
+    assert torch.isfinite(out["total"])
+    assert out["repr_vocab_pmi"].item() > 0 and out["repr_inc_i2t"].item() > 0
+    out["total"].backward()
+    s = model.fast_similarity(patches, text_ids, text_mask)
+    assert s.shape == (6, 6) and torch.isfinite(s).all()
