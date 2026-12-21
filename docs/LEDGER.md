@@ -129,3 +129,27 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **`K` plateau:** `SymKL_PPMI_cos` scales monotonically (`K=1: 82.4%`, `K=3: 82.8%`, `K=7: 84.4%`, `K=15: 85.9%`, `K=31: 85.9%`), **plateauing cleanly at `K = 15`** (16×16 blocks) within `1.2` pts of `InfoNCE_CLIP` (`87.1%`) on fast retrieval and beating it by `+3.1` pts (`90.2%`) after reranking. By contrast, pointwise `ClippedPMI_mean` plateaus flat at `K = 1` (`81.3%`) and trails `SymKL_PPMI_cos` by `-4.7` pts.
 - **Combo verdict:** Adding KL-weighted `VocabPMI` (`w=0.3`) helped `ClippedPMI_mean` at `K=3` (`80.5% -> 83.2%`), was neutral on `SymKL_PPMI` (`85.9% -> 85.6%` at `K=15`, AUROC `0.9972 -> 0.9974`), and standalone `VocabPMI_only_K0` survived boilerplate prefixes (`74.2%`, `0.9874` AUROC) but trailed `SymKL_PPMI_K15` (`85.9%`).
 - **Spatially unregistered MAR still works:** Even with all 8 patches randomly permuted per image, `Bidir_Unreg_AR+MAR_K7` achieved `0.9352` slow MAR AUROC (`37.5%` avg R@1 at `mask_ratio = 0.75`).
+
+
+### S1-000 — Stage 1 MONET Pipeline Benchmark & Speedup Audit `[Verified]`
+- **Commit:** `2ea4caf` | **SLURM Jobs:** `40444658`, `40446886`, `40448273`, `40449390` (NVIDIA A100-PCIE-40GB, `sbg20`/`sbg16`)
+- **Optimizations verified (all 14/14 unit tests pass, zero algorithmic change):**
+  1. `CrossAttnDecoderBlock` replaced `nn.MultiheadAttention` with native FlashAttention-2 `F.scaled_dot_product_attention(..., is_causal=True)` + fused `-F.cross_entropy` in `ar_log_probs` (`pmi_eval_chunk=512`, eliminating `(chunk, L, 30522)` fp32 allocation).
+  2. Gated MAR `enc_b_vis` when MAR is off (`mrepr_ar_symkl_k15`) and reused `dec_ab`/`dec_b0`/`enc_b_vis` in unimodal `I<->I`.
+  3. Static per-row mask counts (`media_mask_ratio_cm=(0.25, 0.25)` → fixed `147` patches; `static_mar_masks=True` → fixed disjoint `k_b=29, k_a=98, k_ab=127, k_bp=30`) + fixed `max_length=64` + in-place static `nn.Module.compile()` (`dynamic=False`) + `pl_module.eager_eval()` bypassing compiled call_impl during variable-shape eval (`[Eval step=0]` dropped `105.0s -> 0.9s` on `clip`, `3.3s` on `mrepr_ar`, `4.4s` on `mrepr_bidir`).
+  4. Multi-process `MONETDataModule` (`DataLoader(num_workers=4..8, persistent_workers=True)`) + `_AheadStream` 16 MB read-ahead HTTP + `PIL.Image.draft("RGB", (224, 224))` bilinear decode + uint8 H2D GPU normalization: live 100% `caption_original` stream jumped **`3.16×`** (`1.45 -> 4.58 batches/s`, `185 -> 586 imgs/s` on 4 procs; final runs use 8 procs / 12 CPUs).
+- **Measured A100-40GB GPU step times (`ViT-S/16`, `B=128`, `bf16-mixed`, job `40448273`):**
+  - `clip`: `196.3 -> 72.3 ms/step` (**`2.71×`**, 25k GPU ETA `30.1 min`, peak `8.0 GB`)
+  - `mrepr_ar_symkl_k15`: `340.3 -> 222.9 ms/step` (**`1.53×`**, 25k GPU ETA `92.9 min`, peak `18.5 GB`)
+  - `mrepr_bidir_ar_mar_k15`: `842.6 -> 431.9 ms/step` (**`1.95×`**, 25k GPU ETA `180.0 min`, peak `30.9 GB`)
+
+### S1-001 — Stage 1 MONET Single-GPU Shootout (100% `caption_original`, ViT-S/16, 25k steps) `[Running]`
+- **Commit:** `2ea4caf` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-monet-vits`)
+- **Data:** Curated MONET LAION/COYO 80/20, **100% `caption_original`** (real web alt-text); eval on `monet_heldout` (`orig100-heldout.pt`, 2,048), `monet_florence` (2,048), `flickr30k` (1k/5k), `coco` (5k/25k), plus deterministic `swap_attr` & `swap_order` compositional sets on Flickr30K & COCO, plus full-pool top-20 `bank_z` reranking and slow standalone `raw_ll`/`uncond_pmi`/`bank_pmi`/`content_pmi` + MAR `T->I`.
+- **Shared config:** `B=128`, `max_steps=25000`, `warmup_steps=2500`, `eval_every=2500`, `lr=3e-4` cosine to `1e-6`, `wd=0.04`, `max_text_len=64`, `num_workers=8`, `12 CPUs / 64G RAM`, `seed=17`.
+- **Submitted SLURM Jobs:**
+  - `40449611` (`andrena`, `sic_s1_clip`): `clip` (54.9M matched ViT-S/16 InfoNCE control)
+  - `40449612` (`andrena`, `sic_s1_ar_k15`): `mrepr_ar_symkl_k15` (AR $G_T$ + `SymKL_PPMI_cos` at $K=15$)
+  - `40449613` (`sae`, `sic_s1_bidir`): `mrepr_bidir_ar_mar_k15` (Bidirectional AR $G_T$ + continuous MAR $G_I$, `--mar-t2i-every 4`)
+- **Logs:** `/gpfs/scratch/acw749/sharing_is_caring/slurm/sic_s1_{clip-40449611,ar_k15-40449612,bidir-40449613}.log`
+- **Outputs:** `/gpfs/scratch/acw749/sharing_is_caring/stage1/`

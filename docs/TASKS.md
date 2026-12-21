@@ -1,12 +1,14 @@
 # Tasks — SharingIsCaring (Multimodal RePR)
 
 ## Backlog
-- Stage 1 MONET 10k–20k diagnostic: port top Stage 0b winners (`ClippedPMI_mean_K7`, `SymKL_PPMI_K15_cos`, `Bidir_SymKL_AR+MAR`, and batch-token-sampled `NegFree_VocabPMI_K0`) to the curated MONET pipeline and compare fast + slow reranking against matched `CLIP` / `PLIP` ViT-B/16 controls on MONET held-out, COCO, and Flickr30K.
 - Stage 2 Iter-2 continuous latent MAR: freeze Stage 1 $R_I$ patches as MAR targets (RePR §5.4).
 - Stage 3 Audio/Music transfer: AudioSetCaps + WavCaps + Song Describer / FGMCaps / loudness-flat grounding.
 
 ## Running
-*(None)*
+- **Stage 1 MONET 25k shootout (100% `caption_original`, ViT-S/16, W&B `jul-guinot/Sharing-Is-Caring`):** test whether our top 2 MRePR recipes beat parameter-matched `CLIP` on fast retrieval, top-20 `bank_z` generative reranking, and compositional attribute/order binding across `monet_heldout` (`orig100`), `monet_florence`, `flickr30k`, and `coco`.
+  - `clip` — SLURM `40449611` (`andrena`, 12 CPUs / 64G)
+  - `mrepr_ar_symkl_k15` — SLURM `40449612` (`andrena`, 12 CPUs / 64G)
+  - `mrepr_bidir_ar_mar_k15` — SLURM `40449613` (`sae`, 12 CPUs / 64G)
 
 ## Agent Done (Needs Review)
 - Clean detached fork of core `nCLAP` primitives + borrowed `llm-retrieval` PMI/metrics utilities (`src/`, `tests/`, `docs/`).
