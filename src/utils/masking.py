@@ -62,14 +62,14 @@ def sample_repr_masks(
     min_mask_b: float = 0.90,
     valid: torch.Tensor | None = None,
     device: torch.device | str = "cpu",
+    static_counts: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Sample RePR views (A, B, AB, target_idx p) with mask ratios ~ U[min_mask, 1.0].
+    """Sample RePR views (A, B, AB, target_idx p).
 
-    Returns:
-      keep_a: (B, N) bool
-      keep_b: (B, N) bool
-      keep_ab: (B, N) bool = keep_a | keep_b (excluding target p)
-      target_idx: (B,) long index of target patch p not in A or B
+    When `static_counts=True` (for static-shape torch.compile with zero recompilations),
+    `keep_b` keeps exact fixed count `round((1 - min_mask_b) * (N - 1))` and `keep_a` keeps
+    exact disjoint count `round((1 - min_mask_a) * (N - 1))` per row so `keep_a`, `keep_b`,
+    `keep_ab`, and `keep_b | {p}` all have constant token counts across every batch and step.
     """
     if valid is None:
         valid = torch.ones(batch_size, num_tokens, dtype=torch.bool, device=device)
@@ -79,6 +79,17 @@ def sample_repr_masks(
     target_idx = p_noise.argmin(dim=1)  # (B,)
     avail = valid.clone()
     avail.scatter_(1, target_idx[:, None], False)
+
+    if static_counts and bool(valid.all()):
+        n_avail = max(1, num_tokens - 1)
+        k_b = max(1, min(n_avail - 1, round((1.0 - min_mask_b) * n_avail)))
+        k_a = max(1, min(n_avail - k_b, round((1.0 - min_mask_a) * n_avail)))
+        noise = torch.rand(batch_size, num_tokens, device=device).masked_fill(~avail, 2.0)
+        ranks = noise.argsort(dim=1).argsort(dim=1)
+        keep_b = avail & (ranks < k_b)
+        keep_a = avail & (ranks >= k_b) & (ranks < (k_b + k_a))
+        keep_ab = keep_a | keep_b
+        return keep_a, keep_b, keep_ab, target_idx
 
     ratio_a = float(torch.empty(()).uniform_(min_mask_a, 1.0))
     ratio_b = float(torch.empty(()).uniform_(min_mask_b, 1.0))

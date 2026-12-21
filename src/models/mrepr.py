@@ -66,14 +66,20 @@ def jit_v_loss_weight(t: torch.Tensor, t_clip: float = 0.05) -> torch.Tensor:
 
 
 class CrossAttnDecoderBlock(nn.Module):
-    """Pre-norm Transformer decoder block: (causal or bidirectional) self-attn + cross-attn + MLP."""
+    """Pre-norm Transformer decoder block using native FlashAttention SDPA (self-attn + cross-attn + MLP)."""
 
     def __init__(self, dim: int, num_heads: int, mlp_ratio: float = 4.0):
         super().__init__()
+        assert dim % num_heads == 0
+        self.num_heads = num_heads
+        self.head_dim = dim // num_heads
         self.norm1 = nn.LayerNorm(dim)
-        self.self_attn = nn.MultiheadAttention(dim, num_heads, batch_first=True)
+        self.sa_qkv = nn.Linear(dim, 3 * dim)
+        self.sa_proj = nn.Linear(dim, dim)
         self.norm2 = nn.LayerNorm(dim)
-        self.cross_attn = nn.MultiheadAttention(dim, num_heads, batch_first=True)
+        self.ca_q = nn.Linear(dim, dim)
+        self.ca_kv = nn.Linear(dim, 2 * dim)
+        self.ca_proj = nn.Linear(dim, dim)
         self.norm3 = nn.LayerNorm(dim)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
@@ -82,18 +88,35 @@ class CrossAttnDecoderBlock(nn.Module):
         self,
         x: torch.Tensor,
         mem: torch.Tensor,
-        self_attn_mask: torch.Tensor | None = None,
-        self_key_padding_mask: torch.Tensor | None = None,
-        mem_key_padding_mask: torch.Tensor | None = None,
+        is_causal: bool = False,
+        self_valid_mask: torch.Tensor | None = None,
+        mem_valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        B, L, D = x.shape
+        H, Dh = self.num_heads, self.head_dim
+
+        # 1. Self-attention (hits FlashAttention-2 directly when is_causal=True & self_valid_mask is None)
         h = self.norm1(x)
-        x = x + self.self_attn(
-            h, h, h, attn_mask=self_attn_mask, key_padding_mask=self_key_padding_mask, need_weights=False
-        )[0]
+        qkv = self.sa_qkv(h).reshape(B, L, 3, H, Dh).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv.unbind(0)
+        if is_causal and self_valid_mask is None:
+            sa = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:
+            sm = None if self_valid_mask is None else self_valid_mask[:, None, None, :]
+            sa = F.scaled_dot_product_attention(q, k, v, attn_mask=sm, is_causal=False)
+        x = x + self.sa_proj(sa.transpose(1, 2).reshape(B, L, D))
+
+        # 2. Cross-attention (hits FlashAttention-2 directly when mem_valid_mask is None)
         h = self.norm2(x)
-        x = x + self.cross_attn(
-            h, mem, mem, key_padding_mask=mem_key_padding_mask, need_weights=False
-        )[0]
+        M = mem.size(1)
+        cq = self.ca_q(h).reshape(B, L, H, Dh).transpose(1, 2)
+        ckv = self.ca_kv(mem).reshape(B, M, 2, H, Dh).permute(2, 0, 3, 1, 4)
+        ck, cv = ckv.unbind(0)
+        cm = None if mem_valid_mask is None else mem_valid_mask[:, None, None, :]
+        ca = F.scaled_dot_product_attention(cq, ck, cv, attn_mask=cm, is_causal=False)
+        x = x + self.ca_proj(ca.transpose(1, 2).reshape(B, L, D))
+
+        # 3. MLP
         x = x + self.mlp(self.norm3(x))
         return x
 
@@ -130,10 +153,7 @@ class DiscreteTextGenerator(nn.Module):
         self.norm = nn.LayerNorm(dim)
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
 
-    def _causal_mask(self, L: int, device: torch.device) -> torch.Tensor:
-        return torch.triu(torch.ones((L, L), dtype=torch.bool, device=device), diagonal=1)
-
-    def forward_logits(
+    def forward(
         self,
         input_ids: torch.Tensor,
         valid_mask: torch.Tensor,
@@ -146,30 +166,39 @@ class DiscreteTextGenerator(nn.Module):
             # Teacher-forced right shift: predict input_ids[:, k] from [BOS, input_ids[:, :k]]
             bos = torch.full((B, 1), self.bos_token_id, dtype=torch.long, device=input_ids.device)
             dec_in = torch.cat([bos, input_ids[:, :-1]], dim=1)
-            attn_mask = self._causal_mask(L, input_ids.device)
-            # In AR mode, position 0 is BOS (always valid) so never fully masked
-            pad_mask = None
+            is_causal = True
+            self_val = None
         else:
             dec_in = input_ids
-            attn_mask = None
-            pad_mask = ~valid_mask
+            is_causal = False
+            self_val = valid_mask
 
         x = self.tok_emb(dec_in) + self.pos_emb[:, :L]
-        null_m = self.null_media.expand(B, 1, -1)
+        null_m = self.null_media.expand(B, 1, -1).to(x.dtype)
         if media_mem is None:
             mem = null_m
-            mem_pad = None
+            mem_val = None
         else:
-            mem = torch.cat([null_m, media_mem], dim=1)
+            mem = torch.cat([null_m, media_mem.to(x.dtype)], dim=1)
             if media_valid is None:
-                mem_pad = None
+                mem_val = None
             else:
                 val_null = torch.ones((B, 1), dtype=torch.bool, device=input_ids.device)
-                mem_pad = ~torch.cat([val_null, media_valid], dim=1)
+                mem_val = torch.cat([val_null, media_valid], dim=1)
 
         for blk in self.blocks:
-            x = blk(x, mem, self_attn_mask=attn_mask, self_key_padding_mask=pad_mask, mem_key_padding_mask=mem_pad)
+            x = blk(x, mem, is_causal=is_causal, self_valid_mask=self_val, mem_valid_mask=mem_val)
         return self.lm_head(self.norm(x))
+
+    def forward_logits(
+        self,
+        input_ids: torch.Tensor,
+        valid_mask: torch.Tensor,
+        media_mem: torch.Tensor | None = None,
+        media_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Alias invoking `self(...)` so in-place `nn.Module.compile()` accelerates every call site."""
+        return self(input_ids, valid_mask, media_mem, media_valid)
 
     def ar_log_probs(
         self,
@@ -178,12 +207,12 @@ class DiscreteTextGenerator(nn.Module):
         media_mem: torch.Tensor | None = None,
         media_valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Per-token log p(t_k | t_<k, media) of shape (B, L), zeroed on padded slots."""
+        """Per-token log p(t_k | t_<k, media) of shape (B, L), zeroed on padded slots (fused CE, no fp32 VxL alloc)."""
         assert self.mode == "ar"
-        logits = self.forward_logits(text_ids, text_mask, media_mem, media_valid)
-        logp = F.log_softmax(logits.float(), dim=-1)
-        tok_lp = logp.gather(-1, text_ids.unsqueeze(-1)).squeeze(-1)
-        return tok_lp * text_mask.float()
+        B, L = text_ids.shape
+        logits = self(text_ids, text_mask, media_mem, media_valid)
+        tok_lp = -F.cross_entropy(logits.reshape(-1, self.vocab_size), text_ids.reshape(-1), reduction="none")
+        return tok_lp.float().reshape(B, L) * text_mask.float()
 
     def mdlm_masked_log_probs(
         self,
@@ -287,7 +316,8 @@ class ContinuousMARGenerator(nn.Module):
 
         seq = torch.cat([patch_seq, cond_seq], dim=1)
         pos = torch.cat([patch_pos, cond_pos], dim=1)
-        attn_mask = torch.cat([patch_valid, cond_valid], dim=1)
+        # When text_mem is None (all 197 slots valid), pass attention_mask=None -> pure FlashAttention-2!
+        attn_mask = None if text_mem is None else torch.cat([patch_valid, cond_valid], dim=1)
         out = self.decoder(seq, attention_mask=attn_mask, positions=pos)
         return out[:, :N]
 
@@ -409,6 +439,9 @@ class MRePRConfig:
     repr_cosine: bool = False  # L2-normalize R_I, R_T with learnable scale
     text_label_smoothing: float = 0.0  # mild smoothing on G_T CE to bound contradiction nats
     mar_pmi_all_masked: bool = False  # average T->I MAR PMI over all masked slots ~keep_b
+    mar_p_repeat: int = 1  # sample up to P_rep distinct masked patches for T->I MAR PMI (RePR pRepeat)
+    pmi_eval_chunk: int = 256  # chunk size for no_grad cross-modal PMI target estimation (keeps VRAM bounded)
+    repr_every_n_steps: int = 1  # optional lazy RePR frequency (RePR §5.5 uses 4)
     causal_text_enc: bool = False  # use causal text encoder E_T for exact RePR prefix telescoping
     w_gen_text: float = 1.0
     w_gen_media: float = 1.0
@@ -421,6 +454,7 @@ class MRePRConfig:
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
+    static_mar_masks: bool = False  # fixed per-row MAR counts for zero-recompile torch.compile
 
 
 class MultimodalRePR(nn.Module):
@@ -514,16 +548,19 @@ class MultimodalRePR(nn.Module):
         pos = torch.arange(1, N + 1, device=device).expand(B, N)
         if keep is None:
             valid = torch.ones((B, N), dtype=torch.bool, device=device)
-            return self.media_encoder(x, attention_mask=valid, positions=pos), valid
+            return self.media_encoder(x, attention_mask=None, positions=pos), valid
         counts = keep.sum(dim=1)
         k_max = int(counts.max().item())
         if k_max == 0:
             return x.new_zeros((B, 0, self.cfg.enc_dim)), torch.zeros((B, 0), dtype=torch.bool, device=device)
+        k_min = int(counts.min().item())
         order = (~keep).long().argsort(dim=1, stable=True)[:, :k_max]
         valid_k = torch.arange(k_max, device=device)[None, :] < counts[:, None]
         x_k = x.gather(1, order.unsqueeze(-1).expand(-1, -1, x.size(-1)))
         pos_k = pos.gather(1, order)
-        return self.media_encoder(x_k, attention_mask=valid_k, positions=pos_k), valid_k
+        # When all rows have equal kept count, pass attention_mask=None so EvaBlock uses pure FlashAttention-2!
+        attn_m = None if k_min == k_max else valid_k
+        return self.media_encoder(x_k, attention_mask=attn_m, positions=pos_k), valid_k
 
     def _scatter_visible(self, enc_vis: torch.Tensor, keep: torch.Tensor, num_patches: int) -> torch.Tensor:
         """Scatter gathered visible encodings (B, K_max, D) back into full grid (B, N, D)."""
@@ -655,16 +692,25 @@ class MultimodalRePR(nn.Module):
         device = text_ids.device
 
         if self.cfg.text_mode == "ar":
-            # Unconditional log p(T | empty) computed ONCE for all B captions
-            lp_uncond_all = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None).sum(dim=1)  # (B,)
+            # Unconditional log p(T | empty) computed ONCE for all N_t captions
+            lp_uncond_all = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None).sum(dim=1)  # (N_t,)
             lp_uncond = lp_uncond_all[pair_text_idx]  # (B, C)
 
             flat_t_idx = pair_text_idx.reshape(-1)
-            mem_rep = media_mem.repeat_interleave(C, dim=0)
-            mem_val_rep = media_valid.repeat_interleave(C, dim=0)
-            lp_cond = self.text_gen.ar_log_probs(
-                text_ids[flat_t_idx], text_mask[flat_t_idx], media_mem=mem_rep, media_valid=mem_val_rep
-            ).sum(dim=1).reshape(B, C)
+            flat_m_idx = torch.arange(B, device=device).repeat_interleave(C)
+            chunk = max(1, self.cfg.pmi_eval_chunk)
+            all_valid = bool(media_valid.all().item())
+            lp_chunks = []
+            for s in range(0, flat_t_idx.numel(), chunk):
+                ti = flat_t_idx[s : s + chunk]
+                mi = flat_m_idx[s : s + chunk]
+                mv = None if all_valid else media_valid[mi]
+                lp_chunks.append(
+                    self.text_gen.ar_log_probs(
+                        text_ids[ti], text_mask[ti], media_mem=media_mem[mi], media_valid=mv
+                    ).sum(dim=1)
+                )
+            lp_cond = torch.cat(lp_chunks, dim=0).reshape(B, C)
             raw_pmi = lp_cond - lp_uncond
             return self._normalize_pmi(raw_pmi, text_mask.sum(dim=1)[pair_text_idx])
 
@@ -754,11 +800,15 @@ class MultimodalRePR(nn.Module):
 
         # 3. Generative loss for G_I (Continuous MAR) with RePR views + optional text conditioning
         loss_gen_media = patches.new_zeros(())
-        keep_a, keep_b, keep_ab, target_p = sample_repr_masks(
-            B, N, min_mask_a=0.5, min_mask_b=cfg.mar_mask_b_min, device=device
-        )
-        enc_b_vis, _ = self._encode_media_tokens(patches, keep=keep_b)
-        enc_b_full = self._scatter_visible(enc_b_vis, keep_b, N)
+        need_mar = (cfg.w_gen_media > 0) or (cfg.w_t2i > 0) or (cfg.w_i2i > 0)
+        keep_a = keep_b = keep_ab = target_p = None
+        enc_b_vis = val_b = enc_b_full = dec_ab = None
+        if need_mar:
+            keep_a, keep_b, keep_ab, target_p = sample_repr_masks(
+                B, N, min_mask_a=0.5, min_mask_b=cfg.mar_mask_b_min, device=device, static_counts=cfg.static_mar_masks
+            )
+            enc_b_vis, val_b = self._encode_media_tokens(patches, keep=keep_b)
+            enc_b_full = self._scatter_visible(enc_b_vis, keep_b, N)
 
         if cfg.w_gen_media > 0:
             # Train MAR on BOTH (a) unimodal AB -> masked patches and (b) (B, text) -> masked patches with text drop
@@ -845,6 +895,8 @@ class MultimodalRePR(nn.Module):
         losses["repr_vocab_pmi"] = loss_vocab_pmi
 
         # If legacy repr_loss_type=="vocab_pmi" with w_vocab_pmi==0, route through loss_i2t for backwards compat
+        row_perm = None
+        dec_b0_ord = None
         if cfg.repr_loss_type == "vocab_pmi":
             loss_i2t = loss_vocab_pmi if cfg.w_i2t > 0 else patches.new_zeros(())
             losses["repr_i2t"] = loss_i2t
@@ -855,6 +907,8 @@ class MultimodalRePR(nn.Module):
             pair_idx, block_g = None, 0
         else:
             pair_idx, block_g = self._build_pair_indices(B, device)
+            row_perm = None
+            dec_b0_ord = None
             if block_g >= 2:
                 G = block_g
                 row_perm = torch.randperm(B, device=device)
@@ -864,19 +918,21 @@ class MultimodalRePR(nn.Module):
                 pred_cm = torch.einsum("bd,bcd->bc", r_i_ord, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()[row_perm]
                 media_valid_ord = media_valid_cm[row_perm]
-                enc_b_ord = enc_b_full.detach()[row_perm]
-                keep_b_ord = keep_b[row_perm]
-                patches_ord = patches[row_perm]
-                target_p_ord = target_p[row_perm]
+                if need_mar:
+                    enc_b_ord = enc_b_full.detach()[row_perm]
+                    keep_b_ord = keep_b[row_perm]
+                    patches_ord = patches[row_perm]
+                    target_p_ord = target_p[row_perm]
             else:
                 r_i_ord = r_i_sc
                 pred_cm = torch.einsum("bd,bcd->bc", r_i_sc, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()
                 media_valid_ord = media_valid_cm
-                enc_b_ord = enc_b_full.detach()
-                keep_b_ord = keep_b
-                patches_ord = patches
-                target_p_ord = target_p
+                if need_mar:
+                    enc_b_ord = enc_b_full.detach()
+                    keep_b_ord = keep_b
+                    patches_ord = patches
+                    target_p_ord = target_p
             C = pair_idx.size(1)
 
             # 4a. I -> T full-caption PMI regression / KL distillation
@@ -924,14 +980,22 @@ class MultimodalRePR(nn.Module):
                 with torch.no_grad():
                     txt_d = text_toks.detach()
                     dec_b0 = self.media_gen.decode_slots(enc_b_ord, keep_b_ord, text_mem=None)
+                    dec_b0_ord = dec_b0
                     flat_t = pair_idx.reshape(-1)
-                    enc_b_rep = enc_b_ord.repeat_interleave(C, dim=0)
-                    keep_b_rep = keep_b_ord.repeat_interleave(C, dim=0)
-                    dec_bt_pairs = self.media_gen.decode_slots(
-                        enc_b_rep, keep_b_rep, text_mem=txt_d[flat_t], text_valid=text_mask[flat_t]
-                    ).reshape(B, C, N, -1)
+                    flat_m = torch.arange(B, device=device).repeat_interleave(C)
+                    chunk = max(1, cfg.pmi_eval_chunk)
 
+                    # Pick which masked patches to integrate over: all ~keep_b, pRepeat subset, or single target_p
                     if cfg.mar_pmi_all_masked:
+                        dec_chunks = []
+                        for s in range(0, flat_t.numel(), chunk):
+                            mi, ti = flat_m[s : s + chunk], flat_t[s : s + chunk]
+                            dec_chunks.append(
+                                self.media_gen.decode_slots(
+                                    enc_b_ord[mi], keep_b_ord[mi], text_mem=txt_d[ti], text_valid=text_mask[ti]
+                                )
+                            )
+                        dec_bt_pairs = torch.cat(dec_chunks, dim=0).reshape(B, C, N, -1)
                         t_mc = sample_logit_normal_t(
                             (B * N, cfg.mar_n_mc), mu=cfg.mar_t_mu, sigma=cfg.mar_t_sigma, device=device
                         )
@@ -946,16 +1010,40 @@ class MultimodalRePR(nn.Module):
                             pmi_cols.append((pmi_p * masked_w).sum(dim=1) / denom)
                         pmi_t2i = torch.stack(pmi_cols, dim=1)
                     else:
-                        b_ar = torch.arange(B, device=device)
-                        p_tgt = patches_ord[b_ar, target_p_ord]
-                        c0_p = dec_b0[b_ar, target_p_ord]
-                        c1_p = dec_bt_pairs[b_ar, :, target_p_ord]
-                        pmi_t2i = self.media_gen.estimate_pmi(
-                            p_tgt[:, None, :].expand(B, C, -1),
-                            c1_p,
-                            c0_p[:, None, :].expand(B, C, -1),
-                            n_mc=cfg.mar_n_mc,
+                        # Sample P_rep distinct masked patches per item (RePR pRepeat — scales cleanly to 196 patches!)
+                        masked_counts = (~keep_b_ord).sum(dim=1)
+                        p_rep = max(1, min(cfg.mar_p_repeat, int(masked_counts.min().item())))
+                        if p_rep == 1:
+                            p_idx = target_p_ord[:, None]  # (B, 1)
+                        else:
+                            noise_p = torch.rand((B, N), device=device).masked_fill(keep_b_ord, 2.0)
+                            p_idx = noise_p.argsort(dim=1)[:, :p_rep]  # (B, P_rep)
+                        b_ar = torch.arange(B, device=device)[:, None]
+                        p_tgt = patches_ord[b_ar, p_idx]  # (B, P_rep, P)
+                        c0_p = dec_b0[b_ar, p_idx]  # (B, P_rep, D_dec)
+
+                        # Gather ONLY the P_rep decoder slots per chunk so VRAM never stores (B*C, 196, D)!
+                        c1_chunks = []
+                        for s in range(0, flat_t.numel(), chunk):
+                            mi, ti = flat_m[s : s + chunk], flat_t[s : s + chunk]
+                            dec_c = self.media_gen.decode_slots(
+                                enc_b_ord[mi], keep_b_ord[mi], text_mem=txt_d[ti], text_valid=text_mask[ti]
+                            )  # (chunk, N, D_dec)
+                            sub_idx = p_idx[mi]  # (chunk, P_rep)
+                            c1_chunks.append(dec_c[torch.arange(mi.size(0), device=device)[:, None], sub_idx])
+                        c1_p = torch.cat(c1_chunks, dim=0).reshape(B, C, p_rep, -1)  # (B, C, P_rep, D_dec)
+
+                        t_mc = sample_logit_normal_t(
+                            (B * p_rep, cfg.mar_n_mc), mu=cfg.mar_t_mu, sigma=cfg.mar_t_sigma, device=device
                         )
+                        eps_mc = torch.randn((B * p_rep, cfg.mar_n_mc, cfg.patch_dim), device=device, dtype=patches.dtype)
+                        pmi_cols = []
+                        for c_idx in range(C):
+                            pmi_p = self.media_gen.estimate_pmi(
+                                p_tgt, c1_p[:, c_idx], c0_p, n_mc=cfg.mar_n_mc, shared_t_eps=(t_mc, eps_mc)
+                            )  # (B, P_rep)
+                            pmi_cols.append(pmi_p.mean(dim=-1))
+                        pmi_t2i = torch.stack(pmi_cols, dim=1)  # (B, C)
                 gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
                 loss_t2i = self._cm_repr_loss(gamma * pred_cm, pmi_t2i, block_g)
                 if block_g >= 2:
@@ -968,14 +1056,25 @@ class MultimodalRePR(nn.Module):
                         losses["pmi_t2i_neg"] = pmi_t2i[:, 1:].mean().detach()
             losses["repr_t2i"] = loss_t2i
 
-        # 4c. I <-> I Unimodal RePR incremental PMI regression
+        # 4c. I <-> I Unimodal RePR incremental PMI regression (reusing dec_ab, dec_b0, and enc_b_vis!)
         loss_i2i = patches.new_zeros(())
         if cfg.w_i2i > 0:
             with torch.no_grad():
-                enc_ab_vis_d, _ = self._encode_media_tokens(patches, keep=keep_ab)
-                enc_ab_full_d = self._scatter_visible(enc_ab_vis_d, keep_ab, N)
-                dec_ab_d = self.media_gen.decode_slots(enc_ab_full_d, keep_ab, text_mem=None)
-                dec_b_d = self.media_gen.decode_slots(enc_b_full.detach(), keep_b, text_mem=None)
+                if dec_ab is not None:
+                    dec_ab_d = dec_ab.detach()
+                else:
+                    enc_ab_vis_d, _ = self._encode_media_tokens(patches, keep=keep_ab)
+                    enc_ab_full_d = self._scatter_visible(enc_ab_vis_d, keep_ab, N)
+                    dec_ab_d = self.media_gen.decode_slots(enc_ab_full_d, keep_ab, text_mem=None)
+                if dec_b0_ord is not None:
+                    if row_perm is not None:
+                        inv_perm = torch.empty_like(row_perm)
+                        inv_perm[row_perm] = torch.arange(B, device=device)
+                        dec_b_d = dec_b0_ord[inv_perm]
+                    else:
+                        dec_b_d = dec_b0_ord
+                else:
+                    dec_b_d = self.media_gen.decode_slots(enc_b_full.detach(), keep_b, text_mem=None)
                 b_ar = torch.arange(B, device=device)
                 pmi_i2i = self.media_gen.estimate_pmi(
                     patches[b_ar, target_p],
@@ -986,7 +1085,7 @@ class MultimodalRePR(nn.Module):
             keep_bp = keep_b.clone()
             keep_bp[torch.arange(B, device=device), target_p] = True
             tok_a, val_a = self._encode_media_tokens(patches, keep=keep_a)
-            tok_b, val_b = self._encode_media_tokens(patches, keep=keep_b)
+            tok_b = enc_b_vis
             tok_bp, val_bp = self._encode_media_tokens(patches, keep=keep_bp, inc_idx=target_p)
             if cfg.detach_enc_for_repr:
                 tok_a, tok_b, tok_bp = tok_a.detach(), tok_b.detach(), tok_bp.detach()

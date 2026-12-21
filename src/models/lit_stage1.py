@@ -1,0 +1,500 @@
+"""PyTorch Lightning module for Stage 1 MONET shootout: matched ViT-S/16 CLIP vs. Multimodal RePR.
+
+Provides one shared interface for fast retrieval, slow generative PMI (G_T and G_I MAR),
+content-word PMI, compositional swap scoring, and representation/generative diagnostics.
+"""
+from __future__ import annotations
+
+import contextlib
+import math
+import os
+from typing import Any
+
+os.environ.setdefault("HF_HOME", "/gpfs/scratch/acw749/hf_cache")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+import lightning.pytorch as pl
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from transformers import AutoTokenizer
+
+from src.models.mrepr import MRePRConfig, MultimodalRePR, patchify_images
+from src.networks.rope_vit import RoPEViT
+from src.pmi import content_token_mask
+from src.utils.masking import masked_mean_pool
+
+
+class MatchedCLIP(nn.Module):
+    """Exact backbone-matched InfoNCE CLIP baseline (identical patchify + RoPEViT encoders as MultimodalRePR)."""
+
+    def __init__(self, cfg: MRePRConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.patch_proj = nn.Linear(cfg.patch_dim, cfg.enc_dim)
+        self.media_encoder = RoPEViT(
+            embed_dim=cfg.enc_dim,
+            depth=cfg.enc_depth,
+            num_heads=cfg.enc_heads,
+            grid=list(cfg.grid) if cfg.grid is not None else None,
+            max_len=cfg.num_patches + 16,
+            init_values=1e-4,
+        )
+        self.text_emb = nn.Embedding(cfg.vocab_size, cfg.enc_dim)
+        self.text_encoder = RoPEViT(
+            embed_dim=cfg.enc_dim,
+            depth=cfg.enc_depth,
+            num_heads=cfg.enc_heads,
+            grid=None,
+            max_len=cfg.max_text_len + 16,
+            init_values=1e-4,
+        )
+        self.repr_media_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+        self.repr_text_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+        self.logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
+
+    def encode_media(self, patches: torch.Tensor) -> torch.Tensor:
+        B, N, _ = patches.shape
+        pos = torch.arange(1, N + 1, device=patches.device).expand(B, N)
+        h = self.media_encoder(self.patch_proj(patches), positions=pos)
+        return self.repr_media_cm(h.mean(dim=1))
+
+    def encode_text(self, text_ids: torch.Tensor, text_mask: torch.Tensor) -> torch.Tensor:
+        B, L = text_ids.shape
+        pos = torch.arange(1, L + 1, device=text_ids.device).expand(B, L)
+        h = self.text_encoder(self.text_emb(text_ids), attention_mask=text_mask, positions=pos)
+        return self.repr_text_cm(masked_mean_pool(h, text_mask))
+
+    def forward(self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor) -> dict[str, torch.Tensor]:
+        zm = F.normalize(self.encode_media(patches), dim=-1)
+        zt = F.normalize(self.encode_text(text_ids, text_mask), dim=-1)
+        scale = self.logit_scale.exp().clamp(max=100.0)
+        logits = scale * (zm.float() @ zt.float().T)
+        labels = torch.arange(patches.size(0), device=patches.device)
+        loss = 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
+        return {"total": loss, "logit_scale": scale.detach()}
+
+
+def make_stage1_recipe(recipe: str, vocab_size: int, bos_id: int, mask_id: int, pad_id: int, max_text_len: int = 64) -> tuple[str, MRePRConfig]:
+    """Return (model_kind, MRePRConfig) for Stage 1 ViT-S/16 (384d, 12L) shootout recipes."""
+    shared = dict(
+        patch_dim=768,
+        num_patches=196,
+        grid=(14, 14),
+        vocab_size=vocab_size,
+        max_text_len=max_text_len,
+        bos_token_id=bos_id,
+        mask_token_id=mask_id,
+        pad_token_id=pad_id,
+        enc_dim=384,
+        enc_depth=12,
+        enc_heads=6,
+        repr_dim=384,
+        # Generators
+        mar_dec_dim=384,
+        mar_dec_depth=6,
+        mar_dec_heads=6,
+        flow_width=512,
+        flow_depth=3,
+        mar_n_mc=16,
+        mar_t_mu=1.2,
+        mar_t_sigma=1.2,
+        text_mode="ar",
+        text_dec_depth=6,
+        text_dec_heads=6,
+        cond_drop=0.2,
+        text_label_smoothing=0.03,
+        pmi_eval_chunk=512,
+        # Static 25% FLIP token drop (exact 147 patches/img) + static MAR view counts -> zero torch.compile recompiles!
+        media_mask_ratio_cm=(0.25, 0.25),
+        mar_mask_b_min=0.85,
+        static_mar_masks=True,
+    )
+    if recipe == "clip":
+        return "clip", MRePRConfig(**shared, w_gen_text=0.0, w_gen_media=0.0, w_i2t=0.0, w_t2i=0.0, w_i2i=0.0)
+    if recipe == "mrepr_ar_symkl_k15":
+        return "mrepr", MRePRConfig(
+            **shared,
+            k_neg=15,
+            pmi_norm="sum",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=1.0,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=0.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "mrepr_bidir_ar_mar_k15":
+        return "mrepr", MRePRConfig(
+            **shared,
+            k_neg=15,
+            pmi_norm="sum",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=1.0,
+            repr_cosine=True,
+            mar_p_repeat=8,
+            repr_every_n_steps=1,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.2,
+            w_i2i=0.05,
+        )
+    if recipe == "mrepr_ar_clipped_k7":
+        return "mrepr", MRePRConfig(
+            **shared,
+            k_neg=7,
+            pmi_norm="mean",
+            repr_loss_type="clipped_mse",
+            pmi_floor=-1.5,
+            repr_cosine=False,
+            w_gen_text=1.0,
+            w_gen_media=0.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
+
+
+class Stage1LitModule(pl.LightningModule):
+    """PyTorch Lightning wrapper for Stage 1 MONET training & unified fast/slow evaluation."""
+
+    def __init__(
+        self,
+        recipe: str = "mrepr_ar_symkl_k15",
+        max_steps: int = 25000,
+        warmup_steps: int = 2500,
+        lr: float = 3e-4,
+        min_lr: float = 1e-6,
+        weight_decay: float = 0.04,
+        max_text_len: int = 64,
+        tokenizer_name: str = "bert-base-uncased",
+        mar_t2i_every_n_steps: int = 4,
+        compile_model: bool = True,
+    ):
+        super().__init__()
+        self.save_hyperparameters()
+        self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, local_files_only=True)
+        self.model_kind, self.mcfg = make_stage1_recipe(
+            recipe=recipe,
+            vocab_size=len(self.tokenizer),
+            bos_id=self.tokenizer.cls_token_id,
+            mask_id=self.tokenizer.mask_token_id,
+            pad_id=self.tokenizer.pad_token_id,
+            max_text_len=max_text_len,
+        )
+        self.net: nn.Module = MatchedCLIP(self.mcfg) if self.model_kind == "clip" else MultimodalRePR(self.mcfg)
+        self.mar_t2i_every_n_steps = mar_t2i_every_n_steps
+        self._base_w_t2i = self.mcfg.w_t2i
+        self._base_w_i2i = self.mcfg.w_i2i
+        # Compile heavy Transformer/Flow submodules in-place on Ampere+ GPUs (SM >= 8.0) -> clean state_dict keys!
+        # Static compile (dynamic=False) avoids PyTorch 2.5's dynamic SDPA backward stride bug & gives max Triton speed.
+        self._compiled = False
+        self._compiled_modules: list[nn.Module] = []
+        if compile_model and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
+            torch._dynamo.config.cache_size_limit = 32
+            mods: list[nn.Module] = [self.net.media_encoder, self.net.text_encoder]
+            if isinstance(self.net, MultimodalRePR):
+                mods.extend([self.net.text_gen, self.net.media_gen.decoder, self.net.media_gen.flow_head])
+            for mod in mods:
+                mod.compile()
+            self._compiled_modules = mods
+            self._compiled = True
+        # Precompute content-word boolean lookup table over full BERT vocab (borrowed from llm-retrieval!)
+        vocab_tokens = self.tokenizer.convert_ids_to_tokens(list(range(len(self.tokenizer))))
+        cmask = content_token_mask(vocab_tokens)
+        for sp_id in self.tokenizer.all_special_ids:
+            if 0 <= sp_id < len(cmask):
+                cmask[sp_id] = False
+        self.register_buffer("content_vocab_mask", torch.tensor(cmask, dtype=torch.bool), persistent=False)
+
+    @contextlib.contextmanager
+    def eager_eval(self):
+        """Temporarily bypass compiled call_impl during variable-shape evaluation (zero recompiles, zero re-warmup)."""
+        saved = [(m, getattr(m, "_compiled_call_impl", None)) for m in self._compiled_modules]
+        for m, _ in saved:
+            m._compiled_call_impl = None
+        try:
+            yield
+        finally:
+            for m, fn in saved:
+                m._compiled_call_impl = fn
+
+    def tokenize(
+        self, texts: list[str], device: torch.device | None = None, fixed_length: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        enc = self.tokenizer(
+            texts,
+            padding="max_length" if fixed_length else True,
+            truncation=True,
+            max_length=self.hparams.max_text_len,
+            return_tensors="pt",
+        )
+        dev = self.device if device is None else device
+        return enc["input_ids"].to(dev, non_blocking=True), enc["attention_mask"].bool().to(dev, non_blocking=True)
+
+    def training_step(self, batch: dict[str, Any], batch_idx: int) -> torch.Tensor:
+        imgs = batch["images"].to(self.device, non_blocking=True)
+        if imgs.dtype == torch.uint8:
+            # Fast GPU uint8 HWC/CHW -> float32 NCHW [-1, 1] (4x smaller PCIe transfer, 0 CPU float math)
+            if imgs.ndim == 4 and imgs.shape[-1] == 3:
+                imgs = imgs.permute(0, 3, 1, 2)
+            imgs = imgs.float().mul_(1.0 / 127.5).sub_(1.0)
+        patches = patchify_images(imgs, patch_size=16)
+        if "input_ids" in batch and "attention_mask" in batch:
+            text_ids = batch["input_ids"].to(self.device, non_blocking=True)
+            text_mask = batch["attention_mask"].to(self.device, non_blocking=True)
+        else:
+            text_ids, text_mask = self.tokenize(batch["texts"], fixed_length=self._compiled)
+
+        if self.model_kind == "clip":
+            out = self.net(patches, text_ids, text_mask)
+        else:
+            ramp = min(1.0, float(self.global_step + 1) / max(1, self.hparams.warmup_steps))
+            # RePR §5.5 lazy MAR PMI cadence: compute heavy T->I / I<->I MAR PMI every N steps (default 4)
+            # while keeping I->T discrete PMI and both generative losses active EVERY step!
+            run_mar_pmi = (self.global_step % max(1, self.mar_t2i_every_n_steps) == 0)
+            self.mcfg.w_t2i = self._base_w_t2i if run_mar_pmi else 0.0
+            self.mcfg.w_i2i = self._base_w_i2i if run_mar_pmi else 0.0
+            try:
+                out = self.net(patches, text_ids, text_mask, repr_weight_scale=ramp)
+            finally:
+                self.mcfg.w_t2i = self._base_w_t2i
+                self.mcfg.w_i2i = self._base_w_i2i
+
+        loss = out["total"]
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f"Non-finite loss at step {self.global_step}: {out}")
+        for k, v in out.items():
+            self.log(f"train/{k}", v.detach().float(), prog_bar=(k == "total"), on_step=True, on_epoch=False)
+        opt = self.optimizers()
+        if opt is not None and len(opt.param_groups) > 0:
+            self.log("train/lr", opt.param_groups[0]["lr"], on_step=True, on_epoch=False)
+        return loss
+
+    def configure_optimizers(self):
+        opt = torch.optim.AdamW(
+            self.parameters(),
+            lr=self.hparams.lr,
+            betas=(0.9, 0.95),
+            weight_decay=self.hparams.weight_decay,
+            foreach=torch.cuda.is_available(),
+        )
+        max_s = max(1, int(self.hparams.max_steps))
+        warm_s = max(1, int(self.hparams.warmup_steps))
+        min_ratio = self.hparams.min_lr / max(self.hparams.lr, 1e-12)
+
+        def lr_lambda(step: int) -> float:
+            if step < warm_s:
+                return float(step + 1) / warm_s
+            prog = min(1.0, float(step - warm_s) / max(1, max_s - warm_s))
+            return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+        return {"optimizer": opt, "lr_scheduler": {"scheduler": sched, "interval": "step"}}
+
+    # ------------------------------------------------------------ Unified Evaluation API
+    @torch.inference_mode()
+    def encode_images_list(self, imgs_u8: list[torch.Tensor], batch_size: int = 64) -> torch.Tensor:
+        out = []
+        for i in range(0, len(imgs_u8), batch_size):
+            x = torch.stack(imgs_u8[i : i + batch_size]).to(self.device)
+            if x.dtype == torch.uint8:
+                x = x.float().div_(127.5).sub_(1.0)
+            p = patchify_images(x, patch_size=16)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                out.append(self.net.encode_media(p).float().cpu())
+        return torch.cat(out, dim=0)
+
+    @torch.inference_mode()
+    def encode_texts_list(self, texts: list[str], batch_size: int = 128) -> torch.Tensor:
+        out = []
+        for i in range(0, len(texts), batch_size):
+            tids, tmask = self.tokenize(texts[i : i + batch_size])
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                out.append(self.net.encode_text(tids, tmask).float().cpu())
+        return torch.cat(out, dim=0)
+
+    def fast_similarity_from_embeds(
+        self,
+        z_img: torch.Tensor,
+        z_txt: torch.Tensor,
+        mode: str = "native",
+        ref_img_mean: torch.Tensor | None = None,
+        ref_txt_mean: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if mode == "dot":
+            return z_img.float() @ z_txt.float().T
+        if mode == "cosine":
+            return F.normalize(z_img.float(), dim=-1) @ F.normalize(z_txt.float(), dim=-1).T
+        if mode == "centered_cosine":
+            zi = z_img.float() - (0.0 if ref_img_mean is None else ref_img_mean.float())
+            zt = z_txt.float() - (0.0 if ref_txt_mean is None else ref_txt_mean.float())
+            return F.normalize(zi, dim=-1) @ F.normalize(zt, dim=-1).T
+        if mode == "native":
+            if self.model_kind == "clip" or self.mcfg.repr_cosine:
+                return F.normalize(z_img.float(), dim=-1) @ F.normalize(z_txt.float(), dim=-1).T
+            return z_img.float() @ z_txt.float().T
+        raise ValueError(f"Unknown similarity mode: {mode}")
+
+    @torch.inference_mode()
+    def slow_i2t_token_logps(
+        self,
+        imgs_u8: list[torch.Tensor],
+        texts: list[str],
+        cand_idx: torch.Tensor | None = None,
+        chunk: int = 128,
+    ) -> dict[str, torch.Tensor]:
+        """Compute G_T AR slow scores: raw_ll, trained_uncond_pmi, and content_pmi (stopword-filtered).
+
+        If `cand_idx` is None, scores the full (N_img, N_txt) matrix.
+        If `cand_idx` is (N_img, K) long, scores ONLY those K candidate texts per image -> returns (N_img, K)!
+        """
+        assert isinstance(self.net, MultimodalRePR) and self.mcfg.w_gen_text > 0
+        # 1. Encode all images once
+        mems, vals = [], []
+        for i in range(0, len(imgs_u8), 64):
+            x = torch.stack(imgs_u8[i : i + 64]).to(self.device)
+            if x.dtype == torch.uint8:
+                x = x.float().div_(127.5).sub_(1.0)
+            p = patchify_images(x, patch_size=16)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                m, v = self.net._encode_media_tokens(p, keep=None)
+            mems.append(m.cpu())
+            vals.append(v.cpu())
+        mem_all = torch.cat(mems, dim=0)
+        val_all = torch.cat(vals, dim=0)
+
+        # 2. Tokenize all texts + compute unconditional per-token log p(t_k | t_<k, empty) ONCE
+        tids_all, tmask_all = self.tokenize(texts, device=torch.device("cpu"))
+        cmask_all = self.content_vocab_mask.cpu()[tids_all] & tmask_all
+        # Fallback to tmask if a caption has zero non-stopwords
+        empty_c = ~cmask_all.any(dim=1)
+        cmask_all[empty_c] = tmask_all[empty_c]
+
+        lp_u_toks = []
+        for j in range(0, len(texts), 128):
+            ti = tids_all[j : j + 128].to(self.device)
+            tm = tmask_all[j : j + 128].to(self.device)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                lp_u_toks.append(self.net.text_gen.ar_log_probs(ti, tm, media_mem=None).float().cpu())
+        lp_u_tok = torch.cat(lp_u_toks, dim=0)  # (N_txt, L)
+
+        N_m, N_t = len(imgs_u8), len(texts)
+        if cand_idx is None:
+            cand_idx = torch.arange(N_t)[None, :].expand(N_m, N_t)
+        K = cand_idx.size(1)
+
+        flat_m = torch.arange(N_m).repeat_interleave(K)
+        flat_t = cand_idx.reshape(-1).cpu()
+        raw_out, pmi_out, cpmi_out = [], [], []
+        for s in range(0, flat_m.numel(), chunk):
+            mi = flat_m[s : s + chunk]
+            ti = flat_t[s : s + chunk]
+            m_dev = mem_all[mi].to(self.device)
+            v_dev = val_all[mi].to(self.device)
+            t_dev = tids_all[ti].to(self.device)
+            tm_dev = tmask_all[ti].to(self.device)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                lp_c = self.net.text_gen.ar_log_probs(t_dev, tm_dev, media_mem=m_dev, media_valid=v_dev).float().cpu()
+            lp_u = lp_u_tok[ti]
+            diff = lp_c - lp_u
+            raw_out.append(lp_c.sum(dim=1))
+            pmi_out.append(diff.sum(dim=1))
+            cpmi_out.append((diff * cmask_all[ti].float()).sum(dim=1))
+        return {
+            "raw_ll": torch.cat(raw_out).reshape(N_m, K),
+            "uncond_pmi": torch.cat(pmi_out).reshape(N_m, K),
+            "content_pmi": torch.cat(cpmi_out).reshape(N_m, K),
+        }
+
+    @torch.inference_mode()
+    def slow_i2t_pairwise(self, imgs_u8: list[torch.Tensor], texts: list[str], chunk: int = 128) -> dict[str, torch.Tensor]:
+        """Score aligned pairs (imgs[i], texts[i]) -> 1D vectors (N,) of raw_ll, uncond_pmi, content_pmi."""
+        idx = torch.arange(len(imgs_u8))[:, None]
+        res = self.slow_i2t_token_logps(imgs_u8, texts, cand_idx=idx, chunk=chunk)
+        return {k: v.squeeze(1) for k, v in res.items()}
+
+    @torch.inference_mode()
+    def slow_mar_t2i_matrix(
+        self,
+        imgs_u8: list[torch.Tensor],
+        texts: list[str],
+        cand_idx: torch.Tensor | None = None,
+        n_mc: int = 16,
+        mask_ratio: float = 0.85,
+        p_repeat: int = 16,
+        chunk: int = 64,
+    ) -> torch.Tensor:
+        """Estimate MAR T->I denoising PMI on partial context B_I (mask_ratio=0.85, p_repeat=16 masked patches)."""
+        assert isinstance(self.net, MultimodalRePR) and self.mcfg.w_gen_media > 0
+        N_m, N_t = len(imgs_u8), len(texts)
+        if cand_idx is None:
+            cand_idx = torch.arange(N_t)[None, :].expand(N_m, N_t)
+        K = cand_idx.size(1)
+
+        # Encode all texts once
+        tids_all, tmask_all = self.tokenize(texts, device=torch.device("cpu"))
+        txt_mems = []
+        for j in range(0, N_t, 128):
+            ti, tm = tids_all[j : j + 128].to(self.device), tmask_all[j : j + 128].to(self.device)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                txt_mems.append(self.net._encode_text_tokens(ti, tm).cpu())
+        txt_all = torch.cat(txt_mems, dim=0)
+
+        # Deterministic partial mask B_I + P_rep target patches per image
+        g = torch.Generator().manual_seed(0)
+        out = torch.empty((N_m, K), dtype=torch.float32)
+        for i in range(N_m):
+            x = imgs_u8[i].unsqueeze(0).to(self.device)
+            if x.dtype == torch.uint8:
+                x = x.float().div_(127.5).sub_(1.0)
+            patches = patchify_images(x, patch_size=16)  # (1, N, P)
+            N = patches.size(1)
+            perm = torch.randperm(N, generator=g)
+            n_vis = max(1, int(round((1.0 - mask_ratio) * N)))
+            keep = torch.zeros((1, N), dtype=torch.bool)
+            keep[0, perm[:n_vis]] = True
+            p_idx = perm[n_vis : n_vis + p_repeat].to(self.device)  # (P_rep,)
+            keep_dev = keep.to(self.device)
+
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                enc_vis, _ = self.net._encode_media_tokens(patches, keep=keep_dev)
+                enc_full = self.net._scatter_visible(enc_vis, keep_dev, N)
+                dec_0 = self.net.media_gen.decode_slots(enc_full, keep_dev, text_mem=None)[:, p_idx]  # (1, P_rep, D)
+
+            p_tgt = patches[:, p_idx].float()  # (1, P_rep, P)
+            # Shared (t, eps) across all K candidates for image i!
+            from src.models.mrepr import sample_logit_normal_t
+            t_mc = sample_logit_normal_t((p_idx.numel(), n_mc), mu=self.mcfg.mar_t_mu, sigma=self.mcfg.mar_t_sigma, device=self.device)
+            eps_mc = torch.randn((p_idx.numel(), n_mc, self.mcfg.patch_dim), device=self.device, dtype=torch.float32)
+
+            c_ids = cand_idx[i].cpu()
+            scores_i = []
+            for s in range(0, K, chunk):
+                sub = c_ids[s : s + chunk]
+                k_sub = sub.numel()
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                    dec_t = self.net.media_gen.decode_slots(
+                        enc_full.expand(k_sub, -1, -1),
+                        keep_dev.expand(k_sub, -1),
+                        text_mem=txt_all[sub].to(self.device),
+                        text_valid=tmask_all[sub].to(self.device),
+                    )[:, p_idx]  # (k_sub, P_rep, D)
+                    for c_j in range(k_sub):
+                        pmi_p = self.net.media_gen.estimate_pmi(
+                            p_tgt.squeeze(0),
+                            dec_t[c_j].float(),
+                            dec_0.squeeze(0).float(),
+                            n_mc=n_mc,
+                            shared_t_eps=(t_mc, eps_mc),
+                        )
+                        scores_i.append(float(pmi_p.mean().item()))
+            out[i] = torch.tensor(scores_i)
+        return out

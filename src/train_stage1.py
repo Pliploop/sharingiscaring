@@ -1,0 +1,122 @@
+"""Stage 1 MONET single-GPU PyTorch Lightning trainer (W&B project: Sharing-Is-Caring)."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+os.environ.setdefault("HF_HOME", "/gpfs/scratch/acw749/hf_cache")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+import lightning.pytorch as pl
+import torch
+from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.loggers import WandbLogger
+
+from src.callbacks.stage1_eval import Stage1EvalCallback
+from src.data.monet import MONETDataModule
+from src.models.lit_stage1 import Stage1LitModule
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--recipe", type=str, required=True, choices=["clip", "mrepr_ar_symkl_k15", "mrepr_bidir_ar_mar_k15", "mrepr_ar_clipped_k7"])
+    p.add_argument("--run-name", type=str, default=None)
+    p.add_argument("--out-dir", type=str, default="/gpfs/scratch/acw749/sharing_is_caring/stage1")
+    p.add_argument("--batch-size", type=int, default=128)
+    p.add_argument("--max-steps", type=int, default=25000)
+    p.add_argument("--warmup-steps", type=int, default=2500)
+    p.add_argument("--eval-every", type=int, default=2500)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--weight-decay", type=float, default=0.04)
+    p.add_argument("--max-text-len", type=int, default=64)
+    p.add_argument("--mar-t2i-every", type=int, default=4)
+    p.add_argument("--caption-policy", type=str, default="original", choices=["original", "mixed"])
+    p.add_argument("--num-workers", type=int, default=8)
+    p.add_argument("--seed", type=int, default=17)
+    p.add_argument("--wandb-project", type=str, default="Sharing-Is-Caring")
+    p.add_argument("--wandb-entity", type=str, default="jul-guinot")
+    p.add_argument("--no-wandb", action="store_true")
+    p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--smoke", action="store_true")
+    args = p.parse_args()
+
+    pl.seed_everything(args.seed, workers=True)
+    torch.set_float32_matmul_precision("high")
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    job_id = os.environ.get("SLURM_JOB_ID", "local")
+    run_name = args.run_name or f"{args.recipe}-vits-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
+    run_dir = Path(args.out_dir) / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    model = Stage1LitModule(
+        recipe=args.recipe,
+        max_steps=args.max_steps,
+        warmup_steps=args.warmup_steps,
+        lr=args.lr,
+        weight_decay=args.weight_decay,
+        max_text_len=args.max_text_len,
+        mar_t2i_every_n_steps=args.mar_t2i_every,
+        compile_model=(not args.no_compile),
+    )
+    dm = MONETDataModule(
+        batch_size=args.batch_size,
+        seed=args.seed,
+        caption_policy=args.caption_policy,
+        smoke=args.smoke,
+        num_workers=args.num_workers,
+        tokenizer_name="bert-base-uncased",
+        max_text_len=args.max_text_len,
+    )
+
+    eval_cb = Stage1EvalCallback(
+        out_dir=run_dir / "evals",
+        eval_every=args.eval_every,
+        smoke=args.smoke,
+    )
+    ckpt_cb = ModelCheckpoint(
+        dirpath=run_dir / "checkpoints",
+        filename="step-{step:06d}",
+        every_n_train_steps=args.eval_every,
+        save_last=True,
+        save_top_k=-1,
+    )
+
+    logger = False
+    if not args.no_wandb:
+        logger = WandbLogger(
+            project=args.wandb_project,
+            entity=args.wandb_entity,
+            name=run_name,
+            save_dir=str(run_dir),
+            group="stage1-monet-vits",
+            log_model=False,
+        )
+        logger.experiment.config.update(vars(args), allow_val_change=True)
+
+    use_gpu = torch.cuda.is_available()
+    trainer = pl.Trainer(
+        accelerator="gpu" if use_gpu else "cpu",
+        devices=1,
+        precision="bf16-mixed" if use_gpu else "32-true",
+        max_steps=args.max_steps,
+        gradient_clip_val=1.0,
+        log_every_n_steps=1 if args.smoke else 25,
+        enable_checkpointing=not args.smoke,
+        callbacks=[eval_cb] if args.smoke else [eval_cb, ckpt_cb],
+        logger=logger,
+        enable_progress_bar=False,
+        limit_val_batches=0,
+    )
+    print(f"Starting Stage 1 run: {run_name} | dir={run_dir} | gpu={use_gpu}", flush=True)
+    trainer.fit(model, datamodule=dm)
+    print(f"Finished Stage 1 run: {run_name}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
