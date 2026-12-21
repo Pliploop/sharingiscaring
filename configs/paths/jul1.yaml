@@ -1,0 +1,8 @@
+defaults:
+  - default
+
+
+# path to logging directory
+data_dir: /opt/ml/input/data/training
+ckpt_dir: /opt/ml/checkpoints/checkpoints
+# log_dir: /opt/ml/checkpoints/logs

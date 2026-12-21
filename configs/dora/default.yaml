@@ -1,0 +1,25 @@
+# Dora reads this from the base config, before CLI/+cluster overrides, so an env var is the only way to move it.
+dir: ${oc.env:NCLAP_LOG_DIR,${paths.log_dir}}
+exclude:
+  - callbacks.*
+  - data.num_workers
+  - data.dataloader_kwargs.pin_memory
+  - data.dataloader_kwargs.prefetch_factor
+  - data.dataloader.persistent_workers
+  - extras.*
+  - hash
+  - run_id
+  - logger.*
+  - model.compile
+  - model.speedups  # speed-only, same losses (MJEMPA): on / off keeps runs and checkpoints
+  - paths.*
+  - sagemaker.*
+  - trainer.accelerator
+  - trainer.devices
+  - trainer.check_val_every_n_epoch
+  - trainer.default_root_dir
+  - trainer.min_epochs
+  - trainer.num_sanity_val_steps
+  - trainer.log_every_n_steps
+  - resume
+git_save: false

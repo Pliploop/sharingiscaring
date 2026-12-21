@@ -1,0 +1,4 @@
+defaults:
+  - aws
+
+data_dir: /opt/ml/processing/input/data

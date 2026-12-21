@@ -1,0 +1,5 @@
+defaults:
+  - wandb
+wandb:
+  project: "mcq-ssl"
+  group: superposition

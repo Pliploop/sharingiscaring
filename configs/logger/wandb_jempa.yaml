@@ -1,0 +1,19 @@
+# https://wandb.ai
+
+wandb:
+  _target_: lightning.pytorch.loggers.wandb.WandbLogger
+  save_dir: "${paths.output_dir}"
+  offline: false
+  id: ${run_id}  # override run_id=<old-id> on the CLI to resume an existing run
+  name: ${run_id}  # same name as id to have a nice match dora/w&b
+  project: "JEMPA"
+  log_model: False # upload lightning ckpts
+  save_code: true
+  prefix: "" # a string to put at the beginning of metric keys
+  entity: "jul-guinot" # set to name of your wandb team
+  group: ""  # "${hydra:runtime.choices.data}-${hydra:runtime.choices.model/audio_encoder}-${hydra:runtime.choices.model/text_encoder}"
+  tags: ${concat:${tags},${oc.select:data.wandb_tags,[]}}  # the run config's tags (xp recipes) + its data config's
+  job_type: ""
+  settings:
+    _target_: wandb.Settings
+    sagemaker_disable: true  # their integration sucks, let's do it manually

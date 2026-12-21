@@ -1,0 +1,888 @@
+"""Multimodal RePR: Joint Generative and Multimodal Representation Learning via PMI Factorization.
+
+Modality-native two-generator architecture (RDR-001, RDR-002):
+  - Media generator G_I (MAR): continuous RoPE MAE decoder + FlowHead diffusion MLP (RePR exact recipe:
+    x-prediction, clamped g(t) = (1-t)/max(0.33, t)^2, N=32 shared-noise MC PMI) optionally conditioned on text.
+    Provides unimodal I<->I and cross-modal T->I weighted PMI.
+  - Text generator G_T (Discrete AR or MaskGIT/MDLM): cross-attending Transformer decoder over discrete text tokens,
+    optionally conditioned on media (with trained null-media modality dropout).
+    Provides exact zero-MC I->T (and T<->T) PMI in nats.
+  - Encoders E_I, E_T + Representation heads R_I, R_T: amortize graded PMI over BOTH matched pairs and K off-diagonal
+    mismatched in-batch pairs (avoiding positive-only collapse and InfoNCE false-negative bias).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.networks.audio.gen_vit import FlowHead
+from src.networks.rope_vit import RoPEViT
+from src.utils.masking import gather_tokens, keep_mask, masked_mean_pool, sample_repr_masks
+
+
+def patchify_images(images: torch.Tensor, patch_size: int = 16) -> torch.Tensor:
+    """Convert (B, C, H, W) images into (B, (H/P)*(W/P), C*P*P) raw patches."""
+    B, C, H, W = images.shape
+    assert H % patch_size == 0 and W % patch_size == 0
+    gh, gw = H // patch_size, W // patch_size
+    x = images.reshape(B, C, gh, patch_size, gw, patch_size)
+    return x.permute(0, 2, 4, 1, 3, 5).reshape(B, gh * gw, C * patch_size * patch_size)
+
+
+def sample_logit_normal_t(
+    shape: tuple[int, ...],
+    mu: float = 1.2,
+    sigma: float = 1.2,
+    uniform_prob: float = 0.0,
+    device: torch.device | str = "cpu",
+    eps: float = 1e-4,
+) -> torch.Tensor:
+    """Sample flow time t in (eps, 1-eps) from logit-normal(mu, sigma) with optional uniform mixture.
+
+    Convention (matching RePR / RAE): t=0 is clean data, t=1 is pure Gaussian noise:
+      x_t = (1 - t) * x + t * noise.
+    """
+    z = torch.randn(shape, device=device) * sigma + mu
+    t = torch.sigmoid(z)
+    if uniform_prob > 0.0:
+        u = torch.rand(shape, device=device)
+        pick = torch.rand(shape, device=device) < uniform_prob
+        t = torch.where(pick, u, t)
+    return t.clamp(eps, 1.0 - eps)
+
+
+def repr_g_weight(t: torch.Tensor, t_floor: float = 0.33) -> torch.Tensor:
+    """RePR Table 1(f) clamped PMI timestep weighting g(t) = (1 - t) / max(t_floor, t)^2."""
+    return (1.0 - t) / t.clamp(min=t_floor).pow(2)
+
+
+def jit_v_loss_weight(t: torch.Tensor, t_clip: float = 0.05) -> torch.Tensor:
+    """JiT / RePR v-loss weighting for x-prediction: 1 / max(t, t_clip)^2."""
+    return 1.0 / t.clamp(min=t_clip).pow(2)
+
+
+class CrossAttnDecoderBlock(nn.Module):
+    """Pre-norm Transformer decoder block: (causal or bidirectional) self-attn + cross-attn + MLP."""
+
+    def __init__(self, dim: int, num_heads: int, mlp_ratio: float = 4.0):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.self_attn = nn.MultiheadAttention(dim, num_heads, batch_first=True)
+        self.norm2 = nn.LayerNorm(dim)
+        self.cross_attn = nn.MultiheadAttention(dim, num_heads, batch_first=True)
+        self.norm3 = nn.LayerNorm(dim)
+        hidden = int(dim * mlp_ratio)
+        self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        mem: torch.Tensor,
+        self_attn_mask: torch.Tensor | None = None,
+        self_key_padding_mask: torch.Tensor | None = None,
+        mem_key_padding_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        h = self.norm1(x)
+        x = x + self.self_attn(
+            h, h, h, attn_mask=self_attn_mask, key_padding_mask=self_key_padding_mask, need_weights=False
+        )[0]
+        h = self.norm2(x)
+        x = x + self.cross_attn(
+            h, mem, mem, key_padding_mask=mem_key_padding_mask, need_weights=False
+        )[0]
+        x = x + self.mlp(self.norm3(x))
+        return x
+
+
+class DiscreteTextGenerator(nn.Module):
+    """Conditional & unconditional discrete text generator G_T supporting AR or MaskGIT/MDLM."""
+
+    def __init__(
+        self,
+        vocab_size: int,
+        dim: int,
+        depth: int = 4,
+        num_heads: int = 4,
+        max_len: int = 128,
+        mode: str = "ar",
+        bos_token_id: int = 1,
+        mask_token_id: int = 2,
+        pad_token_id: int = 0,
+    ):
+        super().__init__()
+        assert mode in ("ar", "mdlm")
+        self.vocab_size = vocab_size
+        self.dim = dim
+        self.max_len = max_len
+        self.mode = mode
+        self.bos_token_id = bos_token_id
+        self.mask_token_id = mask_token_id
+        self.pad_token_id = pad_token_id
+
+        self.tok_emb = nn.Embedding(vocab_size, dim)
+        self.pos_emb = nn.Parameter(torch.randn(1, max_len + 1, dim) * 0.02)
+        self.null_media = nn.Parameter(torch.randn(1, 1, dim) * 0.02)
+        self.blocks = nn.ModuleList([CrossAttnDecoderBlock(dim, num_heads) for _ in range(depth)])
+        self.norm = nn.LayerNorm(dim)
+        self.lm_head = nn.Linear(dim, vocab_size, bias=False)
+
+    def _causal_mask(self, L: int, device: torch.device) -> torch.Tensor:
+        return torch.triu(torch.ones((L, L), dtype=torch.bool, device=device), diagonal=1)
+
+    def forward_logits(
+        self,
+        input_ids: torch.Tensor,
+        valid_mask: torch.Tensor,
+        media_mem: torch.Tensor | None = None,
+        media_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Compute token logits (B, L, V) given input token ids and optional media memory (B, K, D)."""
+        B, L = input_ids.shape
+        if self.mode == "ar":
+            # Teacher-forced right shift: predict input_ids[:, k] from [BOS, input_ids[:, :k]]
+            bos = torch.full((B, 1), self.bos_token_id, dtype=torch.long, device=input_ids.device)
+            dec_in = torch.cat([bos, input_ids[:, :-1]], dim=1)
+            attn_mask = self._causal_mask(L, input_ids.device)
+            # In AR mode, position 0 is BOS (always valid) so never fully masked
+            pad_mask = None
+        else:
+            dec_in = input_ids
+            attn_mask = None
+            pad_mask = ~valid_mask
+
+        x = self.tok_emb(dec_in) + self.pos_emb[:, :L]
+        null_m = self.null_media.expand(B, 1, -1)
+        if media_mem is None:
+            mem = null_m
+            mem_pad = None
+        else:
+            mem = torch.cat([null_m, media_mem], dim=1)
+            if media_valid is None:
+                mem_pad = None
+            else:
+                val_null = torch.ones((B, 1), dtype=torch.bool, device=input_ids.device)
+                mem_pad = ~torch.cat([val_null, media_valid], dim=1)
+
+        for blk in self.blocks:
+            x = blk(x, mem, self_attn_mask=attn_mask, self_key_padding_mask=pad_mask, mem_key_padding_mask=mem_pad)
+        return self.lm_head(self.norm(x))
+
+    def ar_log_probs(
+        self,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        media_mem: torch.Tensor | None = None,
+        media_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Per-token log p(t_k | t_<k, media) of shape (B, L), zeroed on padded slots."""
+        assert self.mode == "ar"
+        logits = self.forward_logits(text_ids, text_mask, media_mem, media_valid)
+        logp = F.log_softmax(logits.float(), dim=-1)
+        tok_lp = logp.gather(-1, text_ids.unsqueeze(-1)).squeeze(-1)
+        return tok_lp * text_mask.float()
+
+    def mdlm_masked_log_probs(
+        self,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        masked_positions: torch.Tensor,
+        media_mem: torch.Tensor | None = None,
+        media_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Per-token log p(t_k | B_T, media) at `masked_positions` (B, L) bool."""
+        assert self.mode == "mdlm"
+        corrupted = torch.where(masked_positions, torch.full_like(text_ids, self.mask_token_id), text_ids)
+        logits = self.forward_logits(corrupted, text_mask, media_mem, media_valid)
+        logp = F.log_softmax(logits.float(), dim=-1)
+        tok_lp = logp.gather(-1, text_ids.unsqueeze(-1)).squeeze(-1)
+        return tok_lp * (masked_positions & text_mask).float()
+
+
+class ContinuousMARGenerator(nn.Module):
+    """Continuous MAR image/patch generator G_I (RePR exact recipe: RoPE decoder + FlowHead MLP)."""
+
+    def __init__(
+        self,
+        patch_dim: int,
+        num_patches: int,
+        enc_dim: int,
+        dec_dim: int = 256,
+        dec_depth: int = 4,
+        dec_heads: int = 4,
+        flow_width: int = 512,
+        flow_depth: int = 3,
+        grid: list[int] | None = None,
+        max_text_len: int = 128,
+        t_mu: float = 1.2,
+        t_sigma: float = 1.2,
+        t_uniform_prob: float = 0.1,
+        t_clip: float = 0.05,
+        g_t_floor: float = 0.33,
+    ):
+        super().__init__()
+        self.patch_dim = patch_dim
+        self.num_patches = num_patches
+        self.dec_dim = dec_dim
+        self.t_mu = t_mu
+        self.t_sigma = t_sigma
+        self.t_uniform_prob = t_uniform_prob
+        self.t_clip = t_clip
+        self.g_t_floor = g_t_floor
+
+        self.from_enc = nn.Linear(enc_dim, dec_dim)
+        self.from_text = nn.Linear(enc_dim, dec_dim)
+        self.mask_token = nn.Parameter(torch.randn(1, 1, dec_dim) * 0.02)
+        self.null_text = nn.Parameter(torch.randn(1, 1, dec_dim) * 0.02)
+        self.pos_emb = nn.Parameter(torch.randn(1, num_patches, dec_dim) * 0.02)
+        self.decoder = RoPEViT(
+            embed_dim=dec_dim,
+            depth=dec_depth,
+            num_heads=dec_heads,
+            grid=grid,
+            max_len=max_text_len + 16,
+            init_values=1e-4,
+        )
+        self.flow_head = FlowHead(target_dim=patch_dim, cond_dim=dec_dim, width=flow_width, depth=flow_depth)
+
+    def decode_slots(
+        self,
+        visible_enc: torch.Tensor,
+        visible_mask: torch.Tensor,
+        text_mem: torch.Tensor | None = None,
+        text_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Produce per-patch decoder conditioning states (B, N_patches, dec_dim).
+
+        Args:
+            visible_enc: (B, N_patches, enc_dim) encoded states at visible slots (ignored where ~visible_mask)
+            visible_mask: (B, N_patches) bool, True = visible context patch, False = masked patch
+            text_mem: optional (B, L_t, enc_dim) text encoder memory for T->I conditioning
+            text_valid: optional (B, L_t) bool mask for text_mem
+        """
+        B, N, _ = visible_enc.shape
+        device = visible_enc.device
+        vis_proj = self.from_enc(visible_enc)
+        mask_tok = self.mask_token.expand(B, N, -1)
+        patch_seq = torch.where(visible_mask.unsqueeze(-1), vis_proj, mask_tok) + self.pos_emb[:, :N]
+        patch_pos = torch.arange(1, N + 1, device=device).expand(B, N)
+        patch_valid = torch.ones((B, N), dtype=torch.bool, device=device)
+
+        null_t = self.null_text.expand(B, 1, -1)
+        null_pos = torch.zeros((B, 1), dtype=torch.long, device=device)
+        null_val = torch.ones((B, 1), dtype=torch.bool, device=device)
+        if text_mem is None:
+            cond_seq, cond_pos, cond_valid = null_t, null_pos, null_val
+        else:
+            L_t = text_mem.size(1)
+            t_seq = self.from_text(text_mem)
+            t_pos = (self.decoder.text_offset + torch.arange(L_t, device=device)).expand(B, L_t)
+            t_val = torch.ones((B, L_t), dtype=torch.bool, device=device) if text_valid is None else text_valid
+            cond_seq = torch.cat([null_t, t_seq], dim=1)
+            cond_pos = torch.cat([null_pos, t_pos], dim=1)
+            cond_valid = torch.cat([null_val, t_val], dim=1)
+
+        seq = torch.cat([patch_seq, cond_seq], dim=1)
+        pos = torch.cat([patch_pos, cond_pos], dim=1)
+        attn_mask = torch.cat([patch_valid, cond_valid], dim=1)
+        out = self.decoder(seq, attention_mask=attn_mask, positions=pos)
+        return out[:, :N]
+
+    def mar_loss(
+        self,
+        targets: torch.Tensor,
+        cond_slots: torch.Tensor,
+        loss_mask: torch.Tensor,
+        noise_repeats: int = 1,
+    ) -> torch.Tensor:
+        """JiT / RePR x-prediction v-loss on masked patches where `loss_mask` is True.
+
+        Args:
+            targets: (B, N, patch_dim) clean patch targets
+            cond_slots: (B, N, dec_dim) decoder outputs per patch
+            loss_mask: (B, N) bool, True = compute denoising loss here
+        """
+        if not loss_mask.any():
+            return cond_slots.sum() * 0.0
+        x = targets[loss_mask]  # (M, P)
+        c = cond_slots[loss_mask]  # (M, D)
+        if noise_repeats > 1:
+            x = x.repeat_interleave(noise_repeats, dim=0)
+            c = c.repeat_interleave(noise_repeats, dim=0)
+        t = sample_logit_normal_t(
+            (x.size(0),), mu=self.t_mu, sigma=self.t_sigma, uniform_prob=self.t_uniform_prob, device=x.device
+        )
+        eps = torch.randn_like(x)
+        x_t = (1.0 - t[:, None]) * x + t[:, None] * eps
+        x_pred = self.flow_head(x_t, t, c)
+        w = jit_v_loss_weight(t, t_clip=self.t_clip)
+        per_patch = (x_pred - x).pow(2).mean(dim=-1)
+        return (w * per_patch).mean()
+
+    @torch.no_grad()
+    def estimate_pmi(
+        self,
+        targets: torch.Tensor,
+        cond_1: torch.Tensor,
+        cond_0: torch.Tensor,
+        n_mc: int = 32,
+        shared_t_eps: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Estimate RePR weighted PMI^*(cond_1 vs cond_0; targets) with N shared-noise MC draws.
+
+        Args:
+            targets: (..., patch_dim)
+            cond_1: (..., dec_dim) stronger conditioning (e.g. AB or (B, T))
+            cond_0: (..., dec_dim) baseline conditioning (e.g. B or (B, empty))
+            n_mc: number of Monte Carlo (t, eps) draws (RePR default: 32)
+        Returns:
+            (...,) weighted PMI estimates (positive when cond_1 denoises `targets` better than cond_0).
+        """
+        orig_shape = targets.shape[:-1]
+        P = targets.size(-1)
+        D = cond_1.size(-1)
+        x = targets.reshape(-1, P)  # (M, P)
+        c1 = cond_1.reshape(-1, D)
+        c0 = cond_0.reshape(-1, D)
+        M = x.size(0)
+
+        if shared_t_eps is None:
+            t = sample_logit_normal_t((M, n_mc), mu=self.t_mu, sigma=self.t_sigma, uniform_prob=0.0, device=x.device)
+            eps = torch.randn((M, n_mc, P), device=x.device, dtype=x.dtype)
+        else:
+            t, eps = shared_t_eps
+
+        x_rep = x[:, None, :].expand(M, n_mc, P)
+        x_t = (1.0 - t[..., None]) * x_rep + t[..., None] * eps
+        c1_rep = c1[:, None, :].expand(M, n_mc, D)
+        c0_rep = c0[:, None, :].expand(M, n_mc, D)
+
+        p1 = self.flow_head(x_t.reshape(-1, P), t.reshape(-1), c1_rep.reshape(-1, D)).reshape(M, n_mc, P)
+        p0 = self.flow_head(x_t.reshape(-1, P), t.reshape(-1), c0_rep.reshape(-1, D)).reshape(M, n_mc, P)
+
+        err0 = (p0 - x_rep).pow(2).mean(dim=-1)
+        err1 = (p1 - x_rep).pow(2).mean(dim=-1)
+        g = repr_g_weight(t, t_floor=self.g_t_floor)
+        pmi = (g * (err0 - err1)).mean(dim=-1)
+        return pmi.reshape(orig_shape)
+
+
+@dataclass
+class MRePRConfig:
+    patch_dim: int = 32
+    num_patches: int = 8
+    grid: tuple[int, int] | None = None
+    vocab_size: int = 256
+    max_text_len: int = 16
+    bos_token_id: int = 1
+    mask_token_id: int = 2
+    pad_token_id: int = 0
+    # Encoder
+    enc_dim: int = 128
+    enc_depth: int = 3
+    enc_heads: int = 4
+    repr_dim: int = 64
+    # MAR generator G_I
+    mar_dec_dim: int = 128
+    mar_dec_depth: int = 2
+    mar_dec_heads: int = 4
+    flow_width: int = 256
+    flow_depth: int = 3
+    mar_n_mc: int = 32
+    mar_t_mu: float = 1.2
+    mar_t_sigma: float = 1.2
+    # Text generator G_T
+    text_mode: str = "ar"  # "ar" or "mdlm"
+    text_dec_depth: int = 2
+    text_dec_heads: int = 4
+    mdlm_n_masks_eval: int = 4
+    # Training / PMI switches
+    cond_drop: float = 0.2
+    k_neg: int = 3
+    pmi_norm: str = "sum"  # "sum", "mean", "sqrt"
+    w_gen_text: float = 1.0
+    w_gen_media: float = 1.0
+    w_i2t: float = 0.05
+    w_t2i: float = 0.05
+    w_i2i: float = 0.01
+    w_t2t: float = 0.0
+    detach_enc_for_repr: bool = False
+    media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
+    mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
+
+
+class MultimodalRePR(nn.Module):
+    """Unified Multimodal RePR: continuous MAR media generator + discrete AR/MDLM text generator + PMI encoders."""
+
+    def __init__(self, cfg: MRePRConfig):
+        super().__init__()
+        self.cfg = cfg
+
+        # Media encoder E_I
+        self.patch_proj = nn.Linear(cfg.patch_dim, cfg.enc_dim)
+        self.media_encoder = RoPEViT(
+            embed_dim=cfg.enc_dim,
+            depth=cfg.enc_depth,
+            num_heads=cfg.enc_heads,
+            grid=list(cfg.grid) if cfg.grid is not None else None,
+            max_len=cfg.num_patches + 16,
+            init_values=1e-4,
+        )
+        # Indicator embedding for RePR's asymmetrized unimodal increment p (App. A.3)
+        self.inc_indicator = nn.Parameter(torch.randn(1, 1, cfg.enc_dim) * 0.02)
+
+        # Text encoder E_T
+        self.text_emb = nn.Embedding(cfg.vocab_size, cfg.enc_dim)
+        self.text_encoder = RoPEViT(
+            embed_dim=cfg.enc_dim,
+            depth=cfg.enc_depth,
+            num_heads=cfg.enc_heads,
+            grid=None,
+            max_len=cfg.max_text_len + 16,
+            init_values=1e-4,
+        )
+
+        # Linear representation heads R_I, R_T (linear projection preserves zero-shot local grounding!)
+        self.repr_media_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+        self.repr_text_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+        self.repr_media_uni_a = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+        self.repr_media_uni_b = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
+
+        # Learnable positive scale aligning MAR weighted-MSE PMI to text-nat scale (RDR-001)
+        self.log_t2i_scale = nn.Parameter(torch.zeros(()))
+
+        # Generative teachers
+        self.text_gen = DiscreteTextGenerator(
+            vocab_size=cfg.vocab_size,
+            dim=cfg.enc_dim,
+            depth=cfg.text_dec_depth,
+            num_heads=cfg.text_dec_heads,
+            max_len=cfg.max_text_len,
+            mode=cfg.text_mode,
+            bos_token_id=cfg.bos_token_id,
+            mask_token_id=cfg.mask_token_id,
+            pad_token_id=cfg.pad_token_id,
+        )
+        self.media_gen = ContinuousMARGenerator(
+            patch_dim=cfg.patch_dim,
+            num_patches=cfg.num_patches,
+            enc_dim=cfg.enc_dim,
+            dec_dim=cfg.mar_dec_dim,
+            dec_depth=cfg.mar_dec_depth,
+            dec_heads=cfg.mar_dec_heads,
+            flow_width=cfg.flow_width,
+            flow_depth=cfg.flow_depth,
+            grid=list(cfg.grid) if cfg.grid is not None else None,
+            max_text_len=cfg.max_text_len,
+            t_mu=cfg.mar_t_mu,
+            t_sigma=cfg.mar_t_sigma,
+        )
+
+    def _encode_media_tokens(
+        self,
+        patches: torch.Tensor,
+        keep: torch.Tensor | None = None,
+        inc_idx: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encode full or visible subset of patches.
+
+        Returns:
+            tokens: (B, K, enc_dim)
+            valid: (B, K) bool
+        """
+        B, N, _ = patches.shape
+        device = patches.device
+        x = self.patch_proj(patches)
+        if inc_idx is not None:
+            # Add RePR incremental indicator embedding to patch p
+            oh = F.one_hot(inc_idx, num_classes=N).to(x.dtype).unsqueeze(-1)
+            x = x + oh * self.inc_indicator
+        pos = torch.arange(1, N + 1, device=device).expand(B, N)
+        if keep is None:
+            valid = torch.ones((B, N), dtype=torch.bool, device=device)
+            return self.media_encoder(x, attention_mask=valid, positions=pos), valid
+        counts = keep.sum(dim=1)
+        k_max = int(counts.max().item())
+        if k_max == 0:
+            return x.new_zeros((B, 0, self.cfg.enc_dim)), torch.zeros((B, 0), dtype=torch.bool, device=device)
+        order = (~keep).long().argsort(dim=1, stable=True)[:, :k_max]
+        valid_k = torch.arange(k_max, device=device)[None, :] < counts[:, None]
+        x_k = x.gather(1, order.unsqueeze(-1).expand(-1, -1, x.size(-1)))
+        pos_k = pos.gather(1, order)
+        return self.media_encoder(x_k, attention_mask=valid_k, positions=pos_k), valid_k
+
+    def _scatter_visible(self, enc_vis: torch.Tensor, keep: torch.Tensor, num_patches: int) -> torch.Tensor:
+        """Scatter gathered visible encodings (B, K_max, D) back into full grid (B, N, D)."""
+        B, k_max, D = enc_vis.shape
+        full = enc_vis.new_zeros((B, num_patches, D))
+        if k_max == 0:
+            return full
+        counts = keep.sum(dim=1)
+        order = (~keep).long().argsort(dim=1, stable=True)[:, :k_max]
+        valid_k = torch.arange(k_max, device=enc_vis.device)[None, :] < counts[:, None]
+        vals = enc_vis * valid_k.unsqueeze(-1).to(enc_vis.dtype)
+        full.scatter_(1, order.unsqueeze(-1).expand(-1, -1, D), vals)
+        return full
+
+    def _encode_text_tokens(self, text_ids: torch.Tensor, text_mask: torch.Tensor) -> torch.Tensor:
+        B, L = text_ids.shape
+        x = self.text_emb(text_ids)
+        pos = torch.arange(1, L + 1, device=text_ids.device).expand(B, L)
+        return self.text_encoder(x, attention_mask=text_mask, positions=pos)
+
+    def encode_media(self, patches: torch.Tensor, keep: torch.Tensor | None = None) -> torch.Tensor:
+        """Fast cross-modal media representation R_I^cm (B, repr_dim)."""
+        toks, valid = self._encode_media_tokens(patches, keep=keep)
+        pooled = masked_mean_pool(toks, valid)
+        return self.repr_media_cm(pooled)
+
+    def encode_text(self, text_ids: torch.Tensor, text_mask: torch.Tensor) -> torch.Tensor:
+        """Fast cross-modal text representation R_T^cm (B, repr_dim)."""
+        toks = self._encode_text_tokens(text_ids, text_mask)
+        pooled = masked_mean_pool(toks, text_mask)
+        return self.repr_text_cm(pooled)
+
+    def _normalize_pmi(self, raw_sum: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        if self.cfg.pmi_norm == "sum":
+            return raw_sum
+        denom = lengths.float().clamp(min=1.0)
+        if self.cfg.pmi_norm == "mean":
+            return raw_sum / denom
+        if self.cfg.pmi_norm == "sqrt":
+            return raw_sum / denom.sqrt()
+        raise ValueError(f"Unknown pmi_norm={self.cfg.pmi_norm}")
+
+    def _sample_offdiag_indices(self, B: int, k_neg: int, device: torch.device) -> torch.Tensor:
+        """Return (B, k_neg) indices j != i for each row i in 0..B-1."""
+        if k_neg <= 0 or B <= 1:
+            return torch.empty((B, 0), dtype=torch.long, device=device)
+        # Cyclic random offsets guarantee j != i without collisions for k_neg < B
+        k = min(k_neg, B - 1)
+        offsets = torch.randperm(B - 1, device=device)[:k] + 1  # in 1..B-1
+        rows = torch.arange(B, device=device)[:, None]
+        return (rows + offsets[None, :]) % B
+
+    @torch.no_grad()
+    def _estimate_i2t_pmi_pairs(
+        self,
+        media_mem: torch.Tensor,
+        media_valid: torch.Tensor,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        pair_text_idx: torch.Tensor,
+    ) -> torch.Tensor:
+        """Estimate I->T PMI for each item i against candidate texts pair_text_idx[i] (shape (B, C))."""
+        B, C = pair_text_idx.shape
+        L = text_ids.size(1)
+        device = text_ids.device
+
+        if self.cfg.text_mode == "ar":
+            # Unconditional log p(T | empty) computed ONCE for all B captions
+            lp_uncond_all = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None).sum(dim=1)  # (B,)
+            lp_uncond = lp_uncond_all[pair_text_idx]  # (B, C)
+
+            flat_t_idx = pair_text_idx.reshape(-1)
+            mem_rep = media_mem.repeat_interleave(C, dim=0)
+            mem_val_rep = media_valid.repeat_interleave(C, dim=0)
+            lp_cond = self.text_gen.ar_log_probs(
+                text_ids[flat_t_idx], text_mask[flat_t_idx], media_mem=mem_rep, media_valid=mem_val_rep
+            ).sum(dim=1).reshape(B, C)
+            raw_pmi = lp_cond - lp_uncond
+            return self._normalize_pmi(raw_pmi, text_mask.sum(dim=1)[pair_text_idx])
+
+        # MDLM mode: unbiased permutation-average estimator across stratified mask ratios
+        N_t = text_ids.size(0)
+        n_draws = self.cfg.mdlm_n_masks_eval
+        ratios = torch.linspace(0.25, 1.0, steps=n_draws, device=device)
+        flat_t_idx = pair_text_idx.reshape(-1)
+        mem_rep = media_mem.repeat_interleave(C, dim=0)
+        mem_val_rep = media_valid.repeat_interleave(C, dim=0)
+        acc = torch.zeros((B, C), device=device, dtype=torch.float32)
+        lengths = text_mask.sum(dim=1).float().clamp(min=1.0)
+        for r in ratios:
+            # Same mask per caption for conditional and unconditional (shared variance reduction!)
+            m = (torch.rand((N_t, L), device=device) < float(r)) & text_mask
+            # Guarantee at least 1 masked token per row
+            none_masked = ~m.any(dim=1)
+            if none_masked.any():
+                first_valid = text_mask.float().argmax(dim=1)
+                m[none_masked, first_valid[none_masked]] = True
+            lp_u = self.text_gen.mdlm_masked_log_probs(text_ids, text_mask, m, media_mem=None).sum(dim=1)
+            n_m = m.sum(dim=1).float().clamp(min=1.0)
+            # Unbiased full-sequence estimate: (L_valid / n_masked) * sum_masked log p
+            est_u = (lengths / n_m) * lp_u
+            lp_c = self.text_gen.mdlm_masked_log_probs(
+                text_ids[flat_t_idx], text_mask[flat_t_idx], m[flat_t_idx], media_mem=mem_rep, media_valid=mem_val_rep
+            ).sum(dim=1)
+            est_c = ((lengths / n_m)[flat_t_idx] * lp_c).reshape(B, C)
+            acc = acc + (est_c - est_u[pair_text_idx])
+        raw_pmi = acc / n_draws
+        return self._normalize_pmi(raw_pmi, lengths[pair_text_idx])
+
+    def forward(
+        self,
+        patches: torch.Tensor,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        repr_weight_scale: float = 1.0,
+    ) -> dict[str, torch.Tensor]:
+        """One joint training step computing generative losses + all enabled PMI factorization losses."""
+        cfg = self.cfg
+        B, N, _ = patches.shape
+        L = text_ids.size(1)
+        device = patches.device
+        losses: dict[str, torch.Tensor] = {}
+
+        # 1. Encode full media & full text (also optionally masked view A_I for cross-modal grounding)
+        r_m = float(torch.empty(()).uniform_(*cfg.media_mask_ratio_cm)) if cfg.media_mask_ratio_cm[1] > 0 else 0.0
+        keep_ai = keep_mask(torch.ones((B, N), dtype=torch.bool, device=device), r_m) if r_m > 0 else None
+        media_toks_cm, media_valid_cm = self._encode_media_tokens(patches, keep=keep_ai)
+        text_toks = self._encode_text_tokens(text_ids, text_mask)
+
+        # 2. Generative loss for G_T (Text AR or MDLM) with modality dropout
+        loss_gen_text = patches.new_zeros(())
+        if cfg.w_gen_text > 0:
+            drop_img = torch.rand((B,), device=device) < cfg.cond_drop
+            val_real = media_valid_cm & (~drop_img[:, None])
+
+            if cfg.text_mode == "ar":
+                logits_t = self.text_gen.forward_logits(text_ids, text_mask, media_mem=media_toks_cm, media_valid=val_real)
+                ce = F.cross_entropy(logits_t.reshape(-1, cfg.vocab_size), text_ids.reshape(-1), reduction="none")
+                ce = ce.reshape(B, L) * text_mask.float()
+                loss_gen_text = ce.sum() / text_mask.float().sum().clamp(min=1.0)
+            else:
+                u = torch.rand((B, 1), device=device).clamp(0.15, 1.0)
+                m_t = (torch.rand((B, L), device=device) < u) & text_mask
+                none_m = ~m_t.any(dim=1)
+                if none_m.any():
+                    first_v = text_mask.float().argmax(dim=1)
+                    m_t[none_m, first_v[none_m]] = True
+                corrupted = torch.where(m_t, torch.full_like(text_ids, cfg.mask_token_id), text_ids)
+                logits_t = self.text_gen.forward_logits(corrupted, text_mask, media_mem=media_toks_cm, media_valid=val_real)
+                ce = F.cross_entropy(logits_t.reshape(-1, cfg.vocab_size), text_ids.reshape(-1), reduction="none")
+                ce = ce.reshape(B, L) * m_t.float()
+                loss_gen_text = ce.sum() / m_t.float().sum().clamp(min=1.0)
+        losses["gen_text"] = loss_gen_text
+
+        # 3. Generative loss for G_I (Continuous MAR) with RePR views + optional text conditioning
+        loss_gen_media = patches.new_zeros(())
+        keep_a, keep_b, keep_ab, target_p = sample_repr_masks(
+            B, N, min_mask_a=0.5, min_mask_b=cfg.mar_mask_b_min, device=device
+        )
+        enc_b_vis, _ = self._encode_media_tokens(patches, keep=keep_b)
+        enc_b_full = self._scatter_visible(enc_b_vis, keep_b, N)
+
+        if cfg.w_gen_media > 0:
+            # Train MAR on BOTH (a) unimodal AB -> masked patches and (b) (B, text) -> masked patches with text drop
+            enc_ab_vis, _ = self._encode_media_tokens(patches, keep=keep_ab)
+            enc_ab_full = self._scatter_visible(enc_ab_vis, keep_ab, N)
+            dec_ab = self.media_gen.decode_slots(enc_ab_full, keep_ab, text_mem=None)
+            loss_mar_uni = self.media_gen.mar_loss(patches, dec_ab, ~keep_ab)
+
+            drop_txt = torch.rand((B,), device=device) < cfg.cond_drop
+            txt_valid_drop = text_mask & (~drop_txt[:, None])
+            dec_bt = self.media_gen.decode_slots(enc_b_full, keep_b, text_mem=text_toks, text_valid=txt_valid_drop)
+            loss_mar_cond = self.media_gen.mar_loss(patches, dec_bt, ~keep_b)
+
+            loss_gen_media = 0.5 * (loss_mar_uni + loss_mar_cond)
+        losses["gen_media"] = loss_gen_media
+
+        # 4. Representation PMI Factorization Losses (R_I, R_T)
+        m_feat = media_toks_cm.detach() if cfg.detach_enc_for_repr else media_toks_cm
+        t_feat = text_toks.detach() if cfg.detach_enc_for_repr else text_toks
+        r_i = self.repr_media_cm(masked_mean_pool(m_feat, media_valid_cm))  # (B, d)
+        r_t = self.repr_text_cm(masked_mean_pool(t_feat, text_mask))  # (B, d)
+
+        # Pair indices: col 0 is positive match i, cols 1..K are mismatched in-batch indices j != i
+        pos_idx = torch.arange(B, device=device)[:, None]
+        neg_idx = self._sample_offdiag_indices(B, cfg.k_neg, device)
+        pair_idx = torch.cat([pos_idx, neg_idx], dim=1)  # (B, 1 + K)
+        C = pair_idx.size(1)
+
+        # Predicted cross-modal dot products (B, C)
+        pred_cm = torch.einsum("bd,bcd->bc", r_i, r_t[pair_idx])
+
+        # 4a. I -> T PMI regression (exact discrete nats)
+        loss_i2t = patches.new_zeros(())
+        if cfg.w_i2t > 0:
+            pmi_i2t = self._estimate_i2t_pmi_pairs(
+                media_toks_cm.detach(), media_valid_cm, text_ids, text_mask, pair_idx
+            )
+            loss_i2t = F.mse_loss(pred_cm, pmi_i2t)
+            losses["pmi_i2t_pos"] = pmi_i2t[:, 0].mean().detach()
+            if C > 1:
+                losses["pmi_i2t_neg"] = pmi_i2t[:, 1:].mean().detach()
+        losses["repr_i2t"] = loss_i2t
+
+        # 4b. T -> I PMI regression (continuous MAR weighted PMI, calibrated by gamma = exp(log_t2i_scale))
+        loss_t2i = patches.new_zeros(())
+        if cfg.w_t2i > 0:
+            with torch.no_grad():
+                enc_b_d = enc_b_full.detach()
+                txt_d = text_toks.detach()
+                # Unconditional baseline: B_I only (no text)
+                dec_b0 = self.media_gen.decode_slots(enc_b_d, keep_b, text_mem=None)  # (B, N, D_dec)
+                # Evaluate at masked patches ~keep_b (averaged across masked slots for variance reduction)
+                flat_t = pair_idx.reshape(-1)
+                enc_b_rep = enc_b_d.repeat_interleave(C, dim=0)
+                keep_b_rep = keep_b.repeat_interleave(C, dim=0)
+                dec_bt_pairs = self.media_gen.decode_slots(
+                    enc_b_rep, keep_b_rep, text_mem=txt_d[flat_t], text_valid=text_mask[flat_t]
+                ).reshape(B, C, N, -1)
+                # Pick target_p patch (guaranteed in ~keep_b) for fast exact RePR-style patch PMI
+                b_ar = torch.arange(B, device=device)
+                p_tgt = patches[b_ar, target_p]  # (B, P)
+                c0_p = dec_b0[b_ar, target_p]  # (B, D_dec)
+                c1_p = dec_bt_pairs[b_ar, :, target_p]  # (B, C, D_dec)
+                pmi_t2i = self.media_gen.estimate_pmi(
+                    p_tgt[:, None, :].expand(B, C, -1),
+                    c1_p,
+                    c0_p[:, None, :].expand(B, C, -1),
+                    n_mc=cfg.mar_n_mc,
+                )  # (B, C)
+            gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
+            loss_t2i = F.mse_loss(gamma * pred_cm, pmi_t2i)
+            losses["pmi_t2i_pos"] = pmi_t2i[:, 0].mean().detach()
+            if C > 1:
+                losses["pmi_t2i_neg"] = pmi_t2i[:, 1:].mean().detach()
+        losses["repr_t2i"] = loss_t2i
+
+        # 4c. I <-> I Unimodal RePR incremental PMI regression
+        loss_i2i = patches.new_zeros(())
+        if cfg.w_i2i > 0:
+            with torch.no_grad():
+                enc_ab_vis_d, _ = self._encode_media_tokens(patches, keep=keep_ab)
+                enc_ab_full_d = self._scatter_visible(enc_ab_vis_d, keep_ab, N)
+                dec_ab_d = self.media_gen.decode_slots(enc_ab_full_d, keep_ab, text_mem=None)
+                dec_b_d = self.media_gen.decode_slots(enc_b_full.detach(), keep_b, text_mem=None)
+                b_ar = torch.arange(B, device=device)
+                pmi_i2i = self.media_gen.estimate_pmi(
+                    patches[b_ar, target_p],
+                    dec_ab_d[b_ar, target_p],
+                    dec_b_d[b_ar, target_p],
+                    n_mc=cfg.mar_n_mc,
+                )  # (B,)
+            keep_bp = keep_b.clone()
+            keep_bp[torch.arange(B, device=device), target_p] = True
+            tok_a, val_a = self._encode_media_tokens(patches, keep=keep_a)
+            tok_b, val_b = self._encode_media_tokens(patches, keep=keep_b)
+            tok_bp, val_bp = self._encode_media_tokens(patches, keep=keep_bp, inc_idx=target_p)
+            if cfg.detach_enc_for_repr:
+                tok_a, tok_b, tok_bp = tok_a.detach(), tok_b.detach(), tok_bp.detach()
+            ra = self.repr_media_uni_a(masked_mean_pool(tok_a, val_a))
+            rb = self.repr_media_uni_b(masked_mean_pool(tok_b, val_b))
+            rbp = self.repr_media_uni_b(masked_mean_pool(tok_bp, val_bp))
+            pred_i2i = (ra * (rbp - rb)).sum(dim=-1)
+            loss_i2i = F.mse_loss(pred_i2i, pmi_i2i)
+            losses["pmi_i2i_mean"] = pmi_i2i.mean().detach()
+        losses["repr_i2i"] = loss_i2i
+
+        total = (
+            cfg.w_gen_text * loss_gen_text
+            + cfg.w_gen_media * loss_gen_media
+            + repr_weight_scale * (cfg.w_i2t * loss_i2t + cfg.w_t2i * loss_t2i + cfg.w_i2i * loss_i2i)
+        )
+        losses["total"] = total
+        return losses
+
+    @torch.no_grad()
+    def fast_similarity(
+        self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor, cosine: bool = False
+    ) -> torch.Tensor:
+        """O(P + Q) dual-encoder retrieval matrix (N_m, N_t)."""
+        r_i = self.encode_media(patches)
+        r_t = self.encode_text(text_ids, text_mask)
+        if cosine:
+            r_i = F.normalize(r_i, dim=-1)
+            r_t = F.normalize(r_t, dim=-1)
+        return r_i @ r_t.T
+
+    @torch.no_grad()
+    def slow_pmi_i2t(
+        self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor, chunk: int = 32
+    ) -> torch.Tensor:
+        """Exact generative PMI matrix (N_m, N_t) from text generator G_T."""
+        N_m = patches.size(0)
+        N_t = text_ids.size(0)
+        device = patches.device
+        mem_all, val_all = self._encode_media_tokens(patches, keep=None)
+        all_t_idx = torch.arange(N_t, device=device)
+        rows = []
+        for i in range(0, N_m, chunk):
+            mem = mem_all[i : i + chunk]
+            val = val_all[i : i + chunk]
+            b = mem.size(0)
+            pair_idx = all_t_idx[None, :].expand(b, N_t)
+            rows.append(self._estimate_i2t_pmi_pairs(mem, val, text_ids, text_mask, pair_idx))
+        return torch.cat(rows, dim=0)
+
+    @torch.no_grad()
+    def slow_pmi_t2i(
+        self,
+        patches: torch.Tensor,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        n_mc: int = 32,
+        mask_ratio: float = 1.0,
+        chunk: int = 16,
+    ) -> torch.Tensor:
+        """Generative MAR PMI matrix (N_m, N_t) from media generator G_I (averaged over masked patches)."""
+        N_m, N, P = patches.shape
+        N_t = text_ids.size(0)
+        device = patches.device
+        txt_all = self._encode_text_tokens(text_ids, text_mask)
+
+        # At mask_ratio=1.0, B_I is empty so dec_b0 is identical for all media items and dec_bt depends only on text!
+        if mask_ratio >= 1.0:
+            zero_vis = torch.zeros((1, N, self.cfg.enc_dim), device=device, dtype=patches.dtype)
+            empty_mask = torch.zeros((1, N), dtype=torch.bool, device=device)
+            dec_0 = self.media_gen.decode_slots(zero_vis, empty_mask, text_mem=None)  # (1, N, D_dec)
+            dec_t = self.media_gen.decode_slots(
+                zero_vis.expand(N_t, -1, -1), empty_mask.expand(N_t, -1), text_mem=txt_all, text_valid=text_mask
+            )  # (N_t, N, D_dec)
+            out = torch.empty((N_m, N_t), device=device)
+            for i in range(0, N_m, chunk):
+                p_sub = patches[i : i + chunk]  # (b, N, P)
+                b = p_sub.size(0)
+                # Shared (t, eps) across all N_t captions for clean ranking
+                t_mc = sample_logit_normal_t(
+                    (b * N, n_mc), mu=self.cfg.mar_t_mu, sigma=self.cfg.mar_t_sigma, device=device
+                )
+                eps_mc = torch.randn((b * N, n_mc, P), device=device, dtype=p_sub.dtype)
+                for j in range(N_t):
+                    pmi_patch = self.media_gen.estimate_pmi(
+                        p_sub,
+                        dec_t[j : j + 1].expand(b, N, -1),
+                        dec_0.expand(b, N, -1),
+                        n_mc=n_mc,
+                        shared_t_eps=(t_mc, eps_mc),
+                    )  # (b, N)
+                    out[i : i + chunk, j] = pmi_patch.mean(dim=-1)
+            return out
+
+        # Partial context B_I: keep (1 - mask_ratio) patches visible
+        keep = keep_mask(torch.ones((N_m, N), dtype=torch.bool, device=device), mask_ratio)
+        enc_vis, _ = self._encode_media_tokens(patches, keep=keep)
+        enc_full = self._scatter_visible(enc_vis, keep, N)
+        dec_0_all = self.media_gen.decode_slots(enc_full, keep, text_mem=None)
+        out = torch.empty((N_m, N_t), device=device)
+        for i in range(N_m):
+            masked_pos = ~keep[i]
+            p_m = patches[i, masked_pos]  # (M, P)
+            c0_m = dec_0_all[i, masked_pos]  # (M, D_dec)
+            dec_t_i = self.media_gen.decode_slots(
+                enc_full[i : i + 1].expand(N_t, -1, -1),
+                keep[i : i + 1].expand(N_t, -1),
+                text_mem=txt_all,
+                text_valid=text_mask,
+            )[:, masked_pos]  # (N_t, M, D_dec)
+            t_mc = sample_logit_normal_t((p_m.size(0), n_mc), mu=self.cfg.mar_t_mu, sigma=self.cfg.mar_t_sigma, device=device)
+            eps_mc = torch.randn((p_m.size(0), n_mc, P), device=device, dtype=p_m.dtype)
+            for j in range(N_t):
+                out[i, j] = self.media_gen.estimate_pmi(
+                    p_m, dec_t_i[j], c0_m, n_mc=n_mc, shared_t_eps=(t_mc, eps_mc)
+                ).mean()
+        return out

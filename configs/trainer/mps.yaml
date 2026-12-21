@@ -1,0 +1,6 @@
+defaults:
+  - default
+
+accelerator: mps
+precision: bf16-mixed
+devices: 1

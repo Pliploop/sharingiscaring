@@ -1,0 +1,4 @@
+defaults:
+  - default
+
+data_dir: /import/research_c4dm/jpmg86/SLAP/data

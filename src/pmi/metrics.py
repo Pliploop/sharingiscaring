@@ -1,0 +1,202 @@
+"""PMI estimation, calibration, bank-z reranking, and retrieval evaluation utilities.
+
+Borrowed and cleaned from ../llm-retrieval (RDR-001, RDR-010, audit_and_4a_cpu.py, llmret.py).
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Sequence
+
+import numpy as np
+import torch
+
+STOPWORDS = {
+    "a", "an", "the", "this", "that", "these", "those", "it", "its", "is", "are", "was", "were", "be", "been", "being",
+    "of", "in", "on", "at", "to", "for", "with", "by", "from", "as", "into", "about", "through", "over", "after",
+    "before", "and", "or", "but", "so", "if", "then", "than", "while", "when", "where", "which", "who", "whom",
+    "whose", "there", "here", "some", "any", "all", "very", "quite", "rather", "really", "just", "also", "too",
+    "more", "most", "one", "two", "few", "many", "much", "well", "good", "great", "nice",
+    # Media-caption boilerplate (from llm-retrieval)
+    "image", "photo", "picture", "scene", "view", "shows", "showing", "depicts", "depicting",
+    "track", "song", "piece", "music", "clip", "excerpt", "audio", "recording", "tune", "sound", "sounds",
+    "features", "featuring", "has", "have", "having", "contains", "includes", "plays", "playing", "played",
+}
+
+_ALPHA_RE = re.compile(r"[a-z0-9]+")
+
+
+def untie(S: torch.Tensor, seed: int = 0) -> torch.Tensor:
+    """Deterministic tiny random tie-breaking so constant matrices score at chance instead of R@1 = 1."""
+    g = torch.Generator(device=S.device).manual_seed(seed)
+    S = torch.nan_to_num(S, nan=0.0)
+    scale = 1e-9 * (S.abs().mean() + 1.0)
+    return S + scale * torch.randn(S.shape, generator=g, device=S.device, dtype=S.dtype)
+
+
+def lme(x: torch.Tensor, dim: int) -> torch.Tensor:
+    """Log-mean-exp along `dim`: log(mean(exp(x)))."""
+    return torch.logsumexp(x, dim=dim) - math.log(x.size(dim))
+
+
+def bank_prior_pmi(logp_pool: torch.Tensor, logp_bank: torch.Tensor) -> torch.Tensor:
+    """Compute prior-corrected PMI using an unrelated reference bank (llm-retrieval RDR-001).
+
+    Args:
+        logp_pool: (N_media, N_text) log p(t | m) on evaluation pool
+        logp_bank: (N_bank, N_text) log p(t | m') on unrelated reference media
+    Returns:
+        (N_media, N_text) matrix of log p(t | m) - log mean_{m' in bank} p(t | m')
+    """
+    prior = lme(logp_bank.double(), dim=0)
+    return (logp_pool.double() - prior[None, :]).to(logp_pool.dtype)
+
+
+def content_token_mask(tokens: Sequence[str], stopwords: set[str] | None = None) -> list[bool]:
+    """Return True for alphanumeric non-stopword content tokens."""
+    sw = STOPWORDS if stopwords is None else stopwords
+    mask = []
+    for tok in tokens:
+        cleaned = tok.replace("##", "").replace("Ġ", "").replace("▁", "").strip().lower()
+        m = _ALPHA_RE.findall(cleaned)
+        if not m:
+            mask.append(False)
+        else:
+            word = "".join(m)
+            mask.append(word not in sw and len(word) > 1)
+    return mask
+
+
+def fast_auroc(S: torch.Tensor, match: torch.Tensor) -> float:
+    """Exact rank-based AUROC in O(N log N) with average ranks for ties."""
+    s = S.detach().cpu().flatten().double().numpy()
+    y = match.detach().cpu().flatten().numpy().astype(bool)
+    n_pos = int(y.sum())
+    n_neg = len(y) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    order = np.argsort(s, kind="mergesort")
+    s_sorted = s[order]
+    y_sorted = y[order]
+    ranks = np.empty(len(s), dtype=np.float64)
+    i = 0
+    n = len(s)
+    while i < n:
+        j = i + 1
+        while j < n and s_sorted[j] == s_sorted[i]:
+            j += 1
+        ranks[i:j] = 0.5 * (i + j - 1) + 1.0
+        i = j
+    sum_pos_ranks = ranks[y_sorted].sum()
+    return float((sum_pos_ranks - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
+
+
+def retrieval_metrics(
+    S: torch.Tensor,
+    owner: torch.Tensor | None = None,
+    prefix_m: str = "m",
+    seed: int = 0,
+) -> dict[str, float]:
+    """Compute bidirectional retrieval metrics from a (N_media, N_text) similarity/PMI matrix.
+
+    Supports both 1-to-1 pools (`owner=None`) and multi-caption pools (`owner` of shape (N_text,)
+    mapping each caption to its media index in 0..N_media-1).
+    """
+    S = untie(S.detach().cpu().double(), seed=seed)
+    n_m, n_t = S.shape
+    if owner is None:
+        assert n_m == n_t, f"Square matrix expected when owner is None, got {S.shape}"
+        owner = torch.arange(n_m, dtype=torch.long)
+    else:
+        owner = owner.detach().cpu().long()
+        assert len(owner) == n_t
+
+    # t -> m: rank of owner[j] in column j
+    own_scores = S[owner, torch.arange(n_t)]
+    r_t2m = (S > own_scores[None, :]).sum(dim=0) + 1
+
+    # m -> t: rank of best matching caption for each media item i
+    best_scores = torch.full((n_m,), -float("inf"), dtype=S.dtype)
+    best_scores.scatter_reduce_(0, owner, own_scores, reduce="amax", include_self=True)
+    r_m2t = (S > best_scores[:, None]).sum(dim=1) + 1
+
+    match = torch.zeros((n_m, n_t), dtype=torch.bool)
+    match[owner, torch.arange(n_t)] = True
+
+    out: dict[str, float] = {}
+    recalls = []
+    for name, r in ((f"{prefix_m}2t", r_m2t), (f"t2{prefix_m}", r_t2m)):
+        rf = r.float()
+        out[f"{name}_R1"] = float((r <= 1).float().mean().item())
+        out[f"{name}_R5"] = float((r <= 5).float().mean().item())
+        out[f"{name}_R10"] = float((r <= 10).float().mean().item())
+        out[f"{name}_mrr"] = float((1.0 / rf).mean().item())
+        out[f"{name}_medR"] = float(rf.median().item())
+        recalls.extend([out[f"{name}_R1"], out[f"{name}_R5"], out[f"{name}_R10"]])
+    out["mR"] = float(sum(recalls) / len(recalls))
+    out["auroc"] = fast_auroc(S, match)
+    return out
+
+
+def rerank_bank_z(
+    B: torch.Tensor,
+    L: torch.Tensor,
+    k: int,
+    alpha: float,
+    bank_B: torch.Tensor,
+    bank_L: torch.Tensor,
+) -> torch.Tensor:
+    """Zero-leakage bank-calibrated top-K reranking (llm-retrieval RDR-010).
+
+    Standardises base scores B and slow generative PMI scores L using (mean, std)
+    computed strictly on an unrelated reference bank, then blends (1 - alpha) * zB + alpha * zL
+    on each row's top-K candidates from B.
+    """
+    mu_b, sd_b = bank_B.double().mean(), bank_B.double().std().clamp_min(1e-9)
+    mu_l, sd_l = bank_L.double().mean(), bank_L.double().std().clamp_min(1e-9)
+    zB = (B.double() - mu_b) / sd_b
+    zL = (L.double() - mu_l) / sd_l
+    k = min(k, B.size(1))
+    top = torch.zeros_like(B, dtype=torch.bool).scatter_(1, B.topk(k, dim=1).indices, True)
+    fused = (1.0 - alpha) * zB + alpha * zL + 1e6
+    return torch.where(top, fused, B.double()).to(B.dtype)
+
+
+def _rankdata(x: np.ndarray) -> np.ndarray:
+    order = np.argsort(x, kind="mergesort")
+    xs = x[order]
+    ranks = np.empty(len(x), dtype=np.float64)
+    i = 0
+    n = len(x)
+    while i < n:
+        j = i + 1
+        while j < n and xs[j] == xs[i]:
+            j += 1
+        ranks[i:j] = 0.5 * (i + j - 1) + 1.0
+        i = j
+    out = np.empty_like(ranks)
+    out[order] = ranks
+    return out
+
+
+def pmi_calibration_metrics(pred: torch.Tensor, target: torch.Tensor) -> dict[str, float]:
+    """Evaluate how accurately predicted dot-product / generative scores match ground-truth PMI."""
+    p = pred.detach().cpu().flatten().double().numpy()
+    t = target.detach().cpu().flatten().double().numpy()
+    mse = float(np.mean((p - t) ** 2))
+    mae = float(np.mean(np.abs(p - t)))
+    var_t = float(np.var(t))
+    r2 = float(1.0 - mse / max(var_t, 1e-12))
+    p_std, t_std = float(np.std(p)), float(np.std(t))
+    if p_std < 1e-12 or t_std < 1e-12:
+        pearson, spearman = 0.0, 0.0
+    else:
+        pearson = float(np.corrcoef(p, t)[0, 1])
+        spearman = float(np.corrcoef(_rankdata(p), _rankdata(t))[0, 1])
+    return {
+        "r2": r2,
+        "pearson": pearson,
+        "spearman": spearman,
+        "rmse": math.sqrt(mse),
+        "mae": mae,
+    }
