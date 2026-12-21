@@ -49,3 +49,39 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **Date:** 2026-12-21
 - **Script:** `scripts/check_monet_ready.py`
 - **Verified:** Loaded `/gpfs/scratch/acw749/nclap/results/pliap_curated_20261219/image-heldout.pt` (2,048 pairs), offline `bert-base-uncased` (vocab 30,522), patchified `(4, 3, 224, 224) -> (4, 196, 768)`, ran clean forward + backward of `MultimodalRePR` (`gen_text=10.4805`, `gen_media=2.7723`, `total=13.5691`).
+
+---
+
+## Run S0-002 — Stage 0b PMI Amortization Upgrades & Truly Negative-Free Vocab-PMI `[Preliminary — single seed, synthetic]`
+
+- **Date:** 2026-12-21
+- **SLURM Job / Host:** `40437567` (`gpushort`, `sbg5`, NVIDIA A100-PCIE-40GB), commit `a241649`
+- **Script:** `experiments/stage0_synthetic/run_stage0b.py --steps 1000 --batch-size 64 --val-size 128 --lr 1e-3 --seed 0`
+- **Artifacts:** `experiments/stage0_synthetic/results_0b.json`, `experiments/stage0_synthetic/slurm-0b-40437567.log`
+- **Unit Tests:** `pytest -v tests/` — 11/11 passed.
+
+### Suite A — Clean Compositional World (1,000 steps, batch 64, val 128; Oracle: `i2t 0.6016`, `t2i 0.5078`, `avg 0.5547`, `AUROC 0.9865`)
+
+| Arm | Sec | Fast i2t R@1 | Fast t2i R@1 | Fast Avg R@1 | Fast AUROC | Fast Sp. | Off-diag Sp. | Clean Probe | Slow I→T Avg R@1 / Sp. | Rerank Avg R@1 | Slow MAR Avg R@1 / AUROC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `InfoNCE_CLIP` | 34.4 | 0.5234 | 0.5469 | 0.5352 | 0.9799 | 0.7107 | 0.7039 | 0.9993 | — | — | — |
+| `MRePR_ClippedPMI_mean_K7` | 50.8 | 0.5547 | **0.5859** | **0.5703** | 0.9812 | 0.7272 | 0.7207 | 0.9980 | 0.5312 / 0.7482 | 0.5547 | — |
+| `MRePR_SymKL_K7_dot` | 52.6 | 0.5156 | 0.5625 | 0.5391 | 0.9772 | 0.6794 | 0.6719 | 0.9974 | 0.5430 / 0.8477 | 0.5469 | — |
+| `MRePR_SymKL_K7_cos` | 52.1 | 0.5000 | 0.5469 | 0.5234 | 0.9787 | 0.6669 | 0.6591 | 0.9958 | 0.5312 / 0.8636 | 0.5586 | — |
+| `MRePR_SymKL_PPMI_K15_cos` | 52.7 | 0.5469 | 0.5703 | 0.5586 | **0.9817** | 0.7535 | 0.7476 | **0.9997** | 0.5391 / **0.8698** | **0.5820** | — |
+| `MRePR_Bidir_SymKL_AR+MAR_allmask` | 144.1 | 0.5391 | 0.5547 | 0.5469 | 0.9815 | 0.7468 | 0.7408 | 0.9977 | 0.5547 / 0.8692 | 0.5625 | **0.4258** / **0.9536** |
+| `MRePR_MAR_allmask_t2i_only` | 126.4 | 0.1406 | 0.1406 | 0.1406 | 0.8669 | 0.4141 | 0.4043 | 0.8841 | — | — | 0.2305 / 0.8971 |
+| `MRePR_NegFree_VocabPMI_K0` | 51.7 | **0.5625** | 0.5703 | 0.5664 | 0.9788 | **0.7805** | **0.7753** | 0.9990 | **0.5586** / 0.8588 | 0.5586 | — |
+
+### Suite B — Prefix-Safe Suffix Watermark (`watermark_vocab=2048`, `wm_norm=2.0`, eval clean)
+
+| Arm | Fast i2t R@1 | Fast t2i R@1 | Fast Avg R@1 | Fast AUROC | Off-diag Sp. | Clean Probe | Slow I→T Avg R@1 / Sp. | Rerank Avg R@1 | Slow MAR AUROC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `WM_InfoNCE_CLIP` | **0.4141** | **0.3516** | **0.3828** | **0.9610** | **0.5341** | **0.9499** | — | — | — |
+| `WM_MRePR_Bidir_SymKL_AR+MAR` | 0.3672 | **0.3516** | 0.3594 | 0.9534 | 0.5099 | 0.9076 | 0.4062 / 0.6416 | **0.4375** | 0.9049 |
+| `WM_MRePR_NegFree_VocabPMI_K0` | 0.0391 | 0.1172 | 0.0781 | 0.7557 | 0.3033 | 0.9202 | **0.5039** / **0.7109** | 0.2383 | — |
+
+### Key Takeaways
+- **FOUR MRePR variants beat `InfoNCE_CLIP` (`0.5352` avg R@1) on fast retrieval AND off-diagonal PMI Spearman** with zero InfoNCE: `ClippedPMI_mean_K7` (`0.5703`, pure pointwise MSE — no softmax!), `NegFree_VocabPMI_K0` (`0.5664`, `0.7753` off-diag Spearman — **zero cross-sample pairs!**), `SymKL_PPMI_K15_cos` (`0.5586` fast / `0.5820` reranked, `0.9817` AUROC), and `Bidir_SymKL_AR+MAR_allmask` (`0.5469` fast / `0.5625` reranked).
+- **Multi-patch MAR (`~keep_b`) works as an auxiliary/reranker (`0.9536` AUROC, `0.4258` avg R@1)** in the bidirectional model, and lifted MAR-only fast AUROC from `0.741 -> 0.867`, though standalone MAR still lags discrete $G_T$ heavily.
+- **Large-vocab subsampling bug surfaced in Suite B `NegFree_VocabPMI_K0`:** While its slow generator was the most watermark-resistant (`0.5039` avg R@1 / `0.7109` Spearman vs CLIP's `0.3828 / 0.5444`), its fast head collapsed (`0.0781`) because `vocab_size = 2095 > 256` triggered uniform random subsampling over 2,048 unused-at-pos-0 watermark tokens. Sampling `cand_v` from in-batch observed tokens (not uniform over `V`) is required before applying `vocab_pmi` to BPE (`V=30522`).
