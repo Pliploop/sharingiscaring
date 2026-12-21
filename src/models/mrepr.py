@@ -824,7 +824,8 @@ class MultimodalRePR(nn.Module):
                 losses["pmi_i2t_pos"] = tgt_v.max(dim=1).values.mean().detach()
                 losses["pmi_i2t_neg"] = tgt_v.min(dim=1).values.mean().detach()
             losses["repr_i2t"] = loss_i2t
-            losses["repr_t2i"] = patches.new_zeros(())
+            loss_t2i = patches.new_zeros(())
+            losses["repr_t2i"] = loss_t2i
             pair_idx, block_g = None, 0
         else:
             pair_idx, block_g = self._build_pair_indices(B, device)
