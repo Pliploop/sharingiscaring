@@ -75,3 +75,29 @@ def test_mrepr_fast_and_slow_inference_shapes():
         assert s_fast.shape == (5, 5) and torch.isfinite(s_fast).all()
         assert s_i2t.shape == (5, 5) and torch.isfinite(s_i2t).all()
         assert s_t2i.shape == (5, 5) and torch.isfinite(s_t2i).all()
+
+
+def test_mrepr_stage0b_repr_loss_modes():
+    """Verify clipped_mse, sym_kl, sym_kl_ppmi, vocab_pmi, repr_cosine, and mar_pmi_all_masked."""
+    patches, text_ids, text_mask = _make_batch(B=6)
+    for loss_type, cos, all_m, k_neg in (
+        ("clipped_mse", False, False, 3),
+        ("sym_kl", True, True, 2),       # 6 divides cleanly by G=3
+        ("sym_kl_ppmi", True, False, 5), # G=6
+        ("vocab_pmi", True, False, 0),   # truly negative-free
+    ):
+        cfg = MRePRConfig(
+            patch_dim=16, num_patches=8, grid=(2, 4), vocab_size=64, max_text_len=12,
+            enc_dim=32, enc_depth=1, enc_heads=4, repr_dim=16,
+            mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4, flow_width=64, flow_depth=1,
+            mar_n_mc=4, text_mode="ar", text_dec_depth=1, text_dec_heads=4,
+            k_neg=k_neg, repr_loss_type=loss_type, repr_cosine=cos,
+            text_label_smoothing=0.03, mar_pmi_all_masked=all_m,
+            w_gen_text=1.0, w_gen_media=1.0, w_i2t=0.5, w_t2i=0.2, w_i2i=0.05,
+        )
+        model = MultimodalRePR(cfg)
+        out = model(patches, text_ids, text_mask)
+        assert torch.isfinite(out["total"]), f"Non-finite loss for {loss_type}"
+        out["total"].backward()
+        s = model.fast_similarity(patches, text_ids, text_mask)
+        assert s.shape == (6, 6) and torch.isfinite(s).all()

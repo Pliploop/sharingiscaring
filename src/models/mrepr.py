@@ -403,6 +403,12 @@ class MRePRConfig:
     cond_drop: float = 0.2
     k_neg: int = 3
     pmi_norm: str = "sum"  # "sum", "mean", "sqrt"
+    repr_loss_type: str = "mse"  # "mse", "clipped_mse", "sym_kl", "sym_kl_ppmi", "vocab_pmi"
+    pmi_floor: float = -2.5  # negative-tail clamp for clipped_mse / sym_kl_ppmi
+    kl_temp: float = 1.0  # temperature for soft-target KL-PMI posterior q_phi
+    repr_cosine: bool = False  # L2-normalize R_I, R_T with learnable scale
+    text_label_smoothing: float = 0.0  # mild smoothing on G_T CE to bound contradiction nats
+    mar_pmi_all_masked: bool = False  # average T->I MAR PMI over all masked slots ~keep_b
     w_gen_text: float = 1.0
     w_gen_media: float = 1.0
     w_i2t: float = 0.05
@@ -453,6 +459,8 @@ class MultimodalRePR(nn.Module):
 
         # Learnable positive scale aligning MAR weighted-MSE PMI to text-nat scale (RDR-001)
         self.log_t2i_scale = nn.Parameter(torch.zeros(()))
+        # Learnable scale for optional cosine-normalized cross-modal similarity
+        self.log_repr_scale = nn.Parameter(torch.tensor(math.log(5.0)))
 
         # Generative teachers
         self.text_gen = DiscreteTextGenerator(
@@ -559,11 +567,64 @@ class MultimodalRePR(nn.Module):
         """Return (B, k_neg) indices j != i for each row i in 0..B-1."""
         if k_neg <= 0 or B <= 1:
             return torch.empty((B, 0), dtype=torch.long, device=device)
-        # Cyclic random offsets guarantee j != i without collisions for k_neg < B
         k = min(k_neg, B - 1)
-        offsets = torch.randperm(B - 1, device=device)[:k] + 1  # in 1..B-1
+        offsets = torch.randperm(B - 1, device=device)[:k] + 1
         rows = torch.arange(B, device=device)[:, None]
         return (rows + offsets[None, :]) % B
+
+    def _build_pair_indices(self, B: int, device: torch.device) -> tuple[torch.Tensor, int]:
+        """Build candidate index matrix (B, C).
+
+        For symmetric KL modes, partitions a shuffled batch into B/G square G x G blocks (G = min(k_neg + 1, B))
+        so every block holds a complete square score matrix (exact same FLOPs as 1+K!) enabling both row (i2t)
+        and column (t2i) soft-target KL-PMI distillation.
+        """
+        cfg = self.cfg
+        if cfg.repr_loss_type in ("sym_kl", "sym_kl_ppmi") and cfg.k_neg > 0 and B >= 2:
+            G = min(cfg.k_neg + 1, B)
+            # Find largest divisor <= G so all B items partition cleanly into square G x G blocks
+            while G > 1 and (B % G != 0):
+                G -= 1
+            perm = torch.randperm(B, device=device)
+            inv = torch.empty_like(perm)
+            inv[perm] = torch.arange(B, device=device)
+            blocks = perm.reshape(B // G, G)  # (n_blk, G)
+            blk_id = inv // G
+            pair_idx = blocks[blk_id]  # (B, G) — row i sees all G texts in its block (including itself!)
+            return pair_idx, G
+        pos_idx = torch.arange(B, device=device)[:, None]
+        neg_idx = self._sample_offdiag_indices(B, cfg.k_neg, device)
+        pair_idx = torch.cat([pos_idx, neg_idx], dim=1)
+        return pair_idx, 0
+
+    def _cm_repr_loss(self, pred: torch.Tensor, target: torch.Tensor, block_g: int) -> torch.Tensor:
+        """Compute cross-modal amortization loss between predicted scores (B, C) and generator PMI (B, C)."""
+        cfg = self.cfg
+        if cfg.repr_loss_type == "mse":
+            return F.mse_loss(pred, target)
+        if cfg.repr_loss_type == "clipped_mse":
+            return F.mse_loss(pred, target.clamp(min=cfg.pmi_floor))
+        if cfg.repr_loss_type in ("sym_kl", "sym_kl_ppmi"):
+            assert block_g >= 2, "sym_kl requires k_neg >= 1 and B >= 2"
+            B, G = pred.shape
+            # Reshape into (B/G, G, G) square blocks using the shared block membership
+            # Note: rows belonging to the same block have identical pair_idx rows; group by sorting first col of pair_idx
+            S = pred.reshape(B // G, G, G)
+            T = target.reshape(B // G, G, G) / cfg.kl_temp
+            q_row = F.softmax(T, dim=-1)
+            q_col = F.softmax(T, dim=-2)
+            loss_row = -(q_row * F.log_softmax(S, dim=-1)).sum(dim=-1).mean()
+            loss_col = -(q_col * F.log_softmax(S, dim=-2)).sum(dim=-2).mean()
+            # Subtract target entropy so minimum loss is 0 (exact KL divergence)
+            h_row = -(q_row * F.log_softmax(T, dim=-1)).sum(dim=-1).mean()
+            h_col = -(q_col * F.log_softmax(T, dim=-2)).sum(dim=-2).mean()
+            kl = 0.5 * ((loss_row - h_row) + (loss_col - h_col))
+            if cfg.repr_loss_type == "sym_kl":
+                return kl
+            # Hybrid: soft-target symmetric KL + light clipped-PMI anchor for calibrated absolute nats
+            ppmi = F.mse_loss(pred, target.clamp(min=cfg.pmi_floor))
+            return kl + 0.1 * ppmi
+        raise ValueError(f"Unknown repr_loss_type={cfg.repr_loss_type}")
 
     @torch.no_grad()
     def _estimate_i2t_pmi_pairs(
@@ -650,7 +711,12 @@ class MultimodalRePR(nn.Module):
 
             if cfg.text_mode == "ar":
                 logits_t = self.text_gen.forward_logits(text_ids, text_mask, media_mem=media_toks_cm, media_valid=val_real)
-                ce = F.cross_entropy(logits_t.reshape(-1, cfg.vocab_size), text_ids.reshape(-1), reduction="none")
+                ce = F.cross_entropy(
+                    logits_t.reshape(-1, cfg.vocab_size),
+                    text_ids.reshape(-1),
+                    reduction="none",
+                    label_smoothing=cfg.text_label_smoothing,
+                )
                 ce = ce.reshape(B, L) * text_mask.float()
                 loss_gen_text = ce.sum() / text_mask.float().sum().clamp(min=1.0)
             else:
@@ -662,7 +728,12 @@ class MultimodalRePR(nn.Module):
                     m_t[none_m, first_v[none_m]] = True
                 corrupted = torch.where(m_t, torch.full_like(text_ids, cfg.mask_token_id), text_ids)
                 logits_t = self.text_gen.forward_logits(corrupted, text_mask, media_mem=media_toks_cm, media_valid=val_real)
-                ce = F.cross_entropy(logits_t.reshape(-1, cfg.vocab_size), text_ids.reshape(-1), reduction="none")
+                ce = F.cross_entropy(
+                    logits_t.reshape(-1, cfg.vocab_size),
+                    text_ids.reshape(-1),
+                    reduction="none",
+                    label_smoothing=cfg.text_label_smoothing,
+                )
                 ce = ce.reshape(B, L) * m_t.float()
                 loss_gen_text = ce.sum() / m_t.float().sum().clamp(min=1.0)
         losses["gen_text"] = loss_gen_text
@@ -695,60 +766,163 @@ class MultimodalRePR(nn.Module):
         t_feat = text_toks.detach() if cfg.detach_enc_for_repr else text_toks
         r_i = self.repr_media_cm(masked_mean_pool(m_feat, media_valid_cm))  # (B, d)
         r_t = self.repr_text_cm(masked_mean_pool(t_feat, text_mask))  # (B, d)
+        if cfg.repr_cosine:
+            r_i_sc = F.normalize(r_i, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
+            r_t_sc = F.normalize(r_t, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
+        else:
+            r_i_sc, r_t_sc = r_i, r_t
 
-        # Pair indices: col 0 is positive match i, cols 1..K are mismatched in-batch indices j != i
-        pos_idx = torch.arange(B, device=device)[:, None]
-        neg_idx = self._sample_offdiag_indices(B, cfg.k_neg, device)
-        pair_idx = torch.cat([pos_idx, neg_idx], dim=1)  # (B, 1 + K)
-        C = pair_idx.size(1)
+        # Truly negative-free Vocab-Level Counterfactual PMI mode (zero cross-sample pairs!)
+        if cfg.repr_loss_type == "vocab_pmi":
+            loss_i2t = patches.new_zeros(())
+            if cfg.w_i2t > 0:
+                with torch.no_grad():
+                    # Position-0 empty-prefix distribution gives exact marginal PMI(I_i, v) for EVERY vocab token v!
+                    if cfg.text_mode == "ar":
+                        l_c = F.log_softmax(
+                            self.text_gen.forward_logits(
+                                text_ids[:, :1], text_mask[:, :1], media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
+                            )[:, 0, :].float(),
+                            dim=-1,
+                        )
+                        l_u = F.log_softmax(
+                            self.text_gen.forward_logits(text_ids[:, :1], text_mask[:, :1], media_mem=None)[:, 0, :].float(),
+                            dim=-1,
+                        )
+                    else:
+                        all_m = torch.full((B, 1), cfg.mask_token_id, dtype=torch.long, device=device)
+                        one_v = torch.ones((B, 1), dtype=torch.bool, device=device)
+                        l_c = F.log_softmax(
+                            self.text_gen.forward_logits(
+                                all_m, one_v, media_mem=media_toks_cm.detach(), media_valid=media_valid_cm
+                            )[:, 0, :].float(),
+                            dim=-1,
+                        )
+                        l_u = F.log_softmax(
+                            self.text_gen.forward_logits(all_m, one_v, media_mem=None)[:, 0, :].float(),
+                            dim=-1,
+                        )
+                    pmi_vocab = l_c - l_u  # (B, V)
+                # Supervise non-special vocab tokens (3..V-1); subsample if huge BPE vocab
+                cand_v = torch.arange(3, cfg.vocab_size, device=device)
+                if cand_v.numel() > 256:
+                    # Top-64 highest-PMI tokens across the batch + 192 random vocab tokens
+                    top_v = pmi_vocab[:, 3:].max(dim=0).values.topk(64).indices + 3
+                    rand_v = torch.randint(3, cfg.vocab_size, (192,), device=device)
+                    cand_v = torch.unique(torch.cat([top_v, rand_v]))
+                v_ids = cand_v[:, None]  # (V_sub, 1)
+                v_mask = torch.ones_like(v_ids, dtype=torch.bool)
+                r_t_v = self.encode_text(v_ids, v_mask)  # (V_sub, d)
+                if cfg.repr_cosine:
+                    r_t_v = F.normalize(r_t_v, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
+                pred_v = r_i_sc @ r_t_v.T  # (B, V_sub)
+                tgt_v = pmi_vocab[:, cand_v]  # (B, V_sub)
+                # Clipped-PMI MSE + row-wise KL over vocab tokens (zero negative captions!)
+                q_v = F.softmax(tgt_v / cfg.kl_temp, dim=-1)
+                kl_v = -(q_v * (F.log_softmax(pred_v, dim=-1) - F.log_softmax(tgt_v / cfg.kl_temp, dim=-1))).sum(-1).mean()
+                loss_i2t = F.mse_loss(pred_v, tgt_v.clamp(min=cfg.pmi_floor)) + kl_v
+                losses["pmi_i2t_pos"] = tgt_v.max(dim=1).values.mean().detach()
+                losses["pmi_i2t_neg"] = tgt_v.min(dim=1).values.mean().detach()
+            losses["repr_i2t"] = loss_i2t
+            losses["repr_t2i"] = patches.new_zeros(())
+            pair_idx, block_g = None, 0
+        else:
+            pair_idx, block_g = self._build_pair_indices(B, device)
+            if block_g >= 2:
+                # Reorder rows into contiguous G x G blocks so reshape(B//G, G, G) is exact square blocks!
+                # Each block's row order matches its own pair_idx[0] columns!
+                G = block_g
+                perm = pair_idx.reshape(B, G)
+                # Recover the unique block ordering: group identical rows cleanly by first using a direct perm
+                row_perm = torch.randperm(B, device=device)
+                blocks = row_perm.reshape(B // G, G)
+                # Re-index everything in block order: row (b, r) compares against texts blocks[b, :]
+                r_i_ord = r_i_sc[row_perm]  # (B, d)
+                pair_idx = blocks.repeat_interleave(G, dim=0)  # (B, G): row_perm[k] sees its own G-block!
+                pred_cm = torch.einsum("bd,bcd->bc", r_i_ord, r_t_sc[pair_idx])
+                media_toks_ord = media_toks_cm.detach()[row_perm]
+                media_valid_ord = media_valid_cm[row_perm]
+                enc_b_ord = enc_b_full.detach()[row_perm]
+                keep_b_ord = keep_b[row_perm]
+                patches_ord = patches[row_perm]
+                target_p_ord = target_p[row_perm]
+            else:
+                pred_cm = torch.einsum("bd,bcd->bc", r_i_sc, r_t_sc[pair_idx])
+                media_toks_ord = media_toks_cm.detach()
+                media_valid_ord = media_valid_cm
+                enc_b_ord = enc_b_full.detach()
+                keep_b_ord = keep_b
+                patches_ord = patches
+                target_p_ord = target_p
+            C = pair_idx.size(1)
 
-        # Predicted cross-modal dot products (B, C)
-        pred_cm = torch.einsum("bd,bcd->bc", r_i, r_t[pair_idx])
+            # 4a. I -> T PMI regression / KL distillation (exact discrete nats)
+            loss_i2t = patches.new_zeros(())
+            if cfg.w_i2t > 0:
+                pmi_i2t = self._estimate_i2t_pmi_pairs(
+                    media_toks_ord, media_valid_ord, text_ids, text_mask, pair_idx
+                )
+                loss_i2t = self._cm_repr_loss(pred_cm, pmi_i2t, block_g)
+                if block_g >= 2:
+                    diag = torch.diagonal(pmi_i2t.reshape(B // block_g, block_g, block_g), dim1=1, dim2=2)
+                    losses["pmi_i2t_pos"] = diag.mean().detach()
+                    losses["pmi_i2t_neg"] = pmi_i2t.mean().detach()
+                else:
+                    losses["pmi_i2t_pos"] = pmi_i2t[:, 0].mean().detach()
+                    if C > 1:
+                        losses["pmi_i2t_neg"] = pmi_i2t[:, 1:].mean().detach()
+            losses["repr_i2t"] = loss_i2t
 
-        # 4a. I -> T PMI regression (exact discrete nats)
-        loss_i2t = patches.new_zeros(())
-        if cfg.w_i2t > 0:
-            pmi_i2t = self._estimate_i2t_pmi_pairs(
-                media_toks_cm.detach(), media_valid_cm, text_ids, text_mask, pair_idx
-            )
-            loss_i2t = F.mse_loss(pred_cm, pmi_i2t)
-            losses["pmi_i2t_pos"] = pmi_i2t[:, 0].mean().detach()
-            if C > 1:
-                losses["pmi_i2t_neg"] = pmi_i2t[:, 1:].mean().detach()
-        losses["repr_i2t"] = loss_i2t
+            # 4b. T -> I PMI regression / KL (continuous MAR weighted PMI, calibrated by gamma)
+            loss_t2i = patches.new_zeros(())
+            if cfg.w_t2i > 0:
+                with torch.no_grad():
+                    txt_d = text_toks.detach()
+                    dec_b0 = self.media_gen.decode_slots(enc_b_ord, keep_b_ord, text_mem=None)  # (B, N, D_dec)
+                    flat_t = pair_idx.reshape(-1)
+                    enc_b_rep = enc_b_ord.repeat_interleave(C, dim=0)
+                    keep_b_rep = keep_b_ord.repeat_interleave(C, dim=0)
+                    dec_bt_pairs = self.media_gen.decode_slots(
+                        enc_b_rep, keep_b_rep, text_mem=txt_d[flat_t], text_valid=text_mask[flat_t]
+                    ).reshape(B, C, N, -1)
 
-        # 4b. T -> I PMI regression (continuous MAR weighted PMI, calibrated by gamma = exp(log_t2i_scale))
-        loss_t2i = patches.new_zeros(())
-        if cfg.w_t2i > 0:
-            with torch.no_grad():
-                enc_b_d = enc_b_full.detach()
-                txt_d = text_toks.detach()
-                # Unconditional baseline: B_I only (no text)
-                dec_b0 = self.media_gen.decode_slots(enc_b_d, keep_b, text_mem=None)  # (B, N, D_dec)
-                # Evaluate at masked patches ~keep_b (averaged across masked slots for variance reduction)
-                flat_t = pair_idx.reshape(-1)
-                enc_b_rep = enc_b_d.repeat_interleave(C, dim=0)
-                keep_b_rep = keep_b.repeat_interleave(C, dim=0)
-                dec_bt_pairs = self.media_gen.decode_slots(
-                    enc_b_rep, keep_b_rep, text_mem=txt_d[flat_t], text_valid=text_mask[flat_t]
-                ).reshape(B, C, N, -1)
-                # Pick target_p patch (guaranteed in ~keep_b) for fast exact RePR-style patch PMI
-                b_ar = torch.arange(B, device=device)
-                p_tgt = patches[b_ar, target_p]  # (B, P)
-                c0_p = dec_b0[b_ar, target_p]  # (B, D_dec)
-                c1_p = dec_bt_pairs[b_ar, :, target_p]  # (B, C, D_dec)
-                pmi_t2i = self.media_gen.estimate_pmi(
-                    p_tgt[:, None, :].expand(B, C, -1),
-                    c1_p,
-                    c0_p[:, None, :].expand(B, C, -1),
-                    n_mc=cfg.mar_n_mc,
-                )  # (B, C)
-            gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
-            loss_t2i = F.mse_loss(gamma * pred_cm, pmi_t2i)
-            losses["pmi_t2i_pos"] = pmi_t2i[:, 0].mean().detach()
-            if C > 1:
-                losses["pmi_t2i_neg"] = pmi_t2i[:, 1:].mean().detach()
-        losses["repr_t2i"] = loss_t2i
+                    if cfg.mar_pmi_all_masked:
+                        # Average MAR PMI over ALL masked patches ~keep_b (shared (t, eps) across all C texts!)
+                        t_mc = sample_logit_normal_t(
+                            (B * N, cfg.mar_n_mc), mu=cfg.mar_t_mu, sigma=cfg.mar_t_sigma, device=device
+                        )
+                        eps_mc = torch.randn((B * N, cfg.mar_n_mc, cfg.patch_dim), device=device, dtype=patches.dtype)
+                        pmi_cols = []
+                        masked_w = (~keep_b_ord).float()  # (B, N)
+                        denom = masked_w.sum(dim=1).clamp(min=1.0)
+                        for c_idx in range(C):
+                            pmi_p = self.media_gen.estimate_pmi(
+                                patches_ord, dec_bt_pairs[:, c_idx], dec_b0, n_mc=cfg.mar_n_mc, shared_t_eps=(t_mc, eps_mc)
+                            )  # (B, N)
+                            pmi_cols.append((pmi_p * masked_w).sum(dim=1) / denom)
+                        pmi_t2i = torch.stack(pmi_cols, dim=1)  # (B, C)
+                    else:
+                        b_ar = torch.arange(B, device=device)
+                        p_tgt = patches_ord[b_ar, target_p_ord]
+                        c0_p = dec_b0[b_ar, target_p_ord]
+                        c1_p = dec_bt_pairs[b_ar, :, target_p_ord]
+                        pmi_t2i = self.media_gen.estimate_pmi(
+                            p_tgt[:, None, :].expand(B, C, -1),
+                            c1_p,
+                            c0_p[:, None, :].expand(B, C, -1),
+                            n_mc=cfg.mar_n_mc,
+                        )  # (B, C)
+                gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
+                loss_t2i = self._cm_repr_loss(gamma * pred_cm, pmi_t2i, block_g)
+                if block_g >= 2:
+                    diag_t = torch.diagonal(pmi_t2i.reshape(B // block_g, block_g, block_g), dim1=1, dim2=2)
+                    losses["pmi_t2i_pos"] = diag_t.mean().detach()
+                    losses["pmi_t2i_neg"] = pmi_t2i.mean().detach()
+                else:
+                    losses["pmi_t2i_pos"] = pmi_t2i[:, 0].mean().detach()
+                    if C > 1:
+                        losses["pmi_t2i_neg"] = pmi_t2i[:, 1:].mean().detach()
+            losses["repr_t2i"] = loss_t2i
 
         # 4c. I <-> I Unimodal RePR incremental PMI regression
         loss_i2i = patches.new_zeros(())
@@ -790,14 +964,16 @@ class MultimodalRePR(nn.Module):
 
     @torch.no_grad()
     def fast_similarity(
-        self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor, cosine: bool = False
+        self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor, cosine: bool | None = None
     ) -> torch.Tensor:
         """O(P + Q) dual-encoder retrieval matrix (N_m, N_t)."""
+        use_cos = self.cfg.repr_cosine if cosine is None else cosine
         r_i = self.encode_media(patches)
         r_t = self.encode_text(text_ids, text_mask)
-        if cosine:
+        if use_cos:
             r_i = F.normalize(r_i, dim=-1)
             r_t = F.normalize(r_t, dim=-1)
+            return self.log_repr_scale.exp().clamp(0.5, 50.0) * (r_i @ r_t.T)
         return r_i @ r_t.T
 
     @torch.no_grad()
