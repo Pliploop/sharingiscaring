@@ -298,9 +298,14 @@ class Stage1EvalCallback(pl.Callback):
 
             for readout in ("native", "cosine", "centered_cosine"):
                 S = pl_module.fast_similarity_from_embeds(
-                    zi, zt, mode=readout, ref_img_mean=ref_i_mean, ref_txt_mean=ref_t_mean
+                    zi.to(pl_module.device),
+                    zt.to(pl_module.device),
+                    mode=readout,
+                    ref_img_mean=ref_i_mean.to(pl_module.device),
+                    ref_txt_mean=ref_t_mean.to(pl_module.device),
                 )
                 rm = retrieval_metrics(S, owner=owner, prefix_m="i")
+                del S
                 for k_m, v_m in rm.items():
                     if k_m in ("i2t_R1", "i2t_R5", "i2t_R10", "t2i_R1", "t2i_R5", "t2i_R10", "mR", "auroc"):
                         metrics[f"fast_{readout}/{pool_name}/{k_m}"] = v_m
@@ -346,14 +351,11 @@ class Stage1EvalCallback(pl.Callback):
 
                 # i2t top-K captions per image
                 top_i2t = S_fast_full.topk(K, dim=1).indices  # (N_img, K)
-                slow_i2t = pl_module.slow_i2t_token_logps(imgs, texts, cand_idx=top_i2t)
+                slow_i2t = pl_module.slow_i2t_token_logps(imgs, texts, cand_idx=top_i2t, chunk=512)
 
                 # t2i top-K images per caption -> build reverse cand_idx by transposing work
                 top_t2i = S_fast_full.T.topk(K, dim=1).indices  # (N_txt, K)
-                # Flatten (img=top_t2i[t, k], txt=t) and score cleanly
-                # Reuse slow_i2t_token_logps by grouping by image or direct batch scoring:
-                # Faster: score (N_txt * K) pairs directly using cached helper via a small batched call
-                slow_t2i = self._score_t2i_pairs(pl_module, imgs, texts, top_t2i)
+                slow_t2i = self._score_t2i_pairs(pl_module, imgs, texts, top_t2i, chunk=512)
 
                 for key_s in ("uncond_pmi", "content_pmi"):
                     S_rr_i2t = _rerank_topk_directional(
@@ -362,8 +364,8 @@ class Stage1EvalCallback(pl.Callback):
                     S_rr_t2i = _rerank_topk_directional(
                         S_fast_full.T, top_t2i, slow_t2i[key_s], bank_fast.T, bank_slow[key_s].T, alpha=self.rerank_alpha
                     ).T
-                    rm_i2t = retrieval_metrics(S_rr_i2t, owner=owner, prefix_m="i")
-                    rm_t2i = retrieval_metrics(S_rr_t2i, owner=owner, prefix_m="i")
+                    rm_i2t = retrieval_metrics(S_rr_i2t, owner=owner, prefix_m="i", compute_auroc=False)
+                    rm_t2i = retrieval_metrics(S_rr_t2i, owner=owner, prefix_m="i", compute_auroc=False)
                     for k_m in ("i2t_R1", "i2t_R5", "i2t_R10"):
                         metrics[f"rerank_{key_s}/{pool_name}/{k_m}"] = rm_i2t[k_m]
                     for k_m in ("t2i_R1", "t2i_R5", "t2i_R10"):
