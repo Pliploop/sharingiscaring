@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=mrepr_stage0c
 #SBATCH --partition=gpushort
+#SBATCH --exclude=rdg1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G

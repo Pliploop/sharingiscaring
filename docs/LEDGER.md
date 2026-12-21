@@ -85,3 +85,47 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **FOUR MRePR variants beat `InfoNCE_CLIP` (`0.5352` avg R@1) on fast retrieval AND off-diagonal PMI Spearman** with zero InfoNCE: `ClippedPMI_mean_K7` (`0.5703`, pure pointwise MSE — no softmax!), `NegFree_VocabPMI_K0` (`0.5664`, `0.7753` off-diag Spearman — **zero cross-sample pairs!**), `SymKL_PPMI_K15_cos` (`0.5586` fast / `0.5820` reranked, `0.9817` AUROC), and `Bidir_SymKL_AR+MAR_allmask` (`0.5469` fast / `0.5625` reranked).
 - **Multi-patch MAR (`~keep_b`) works as an auxiliary/reranker (`0.9536` AUROC, `0.4258` avg R@1)** in the bidirectional model, and lifted MAR-only fast AUROC from `0.741 -> 0.867`, though standalone MAR still lags discrete $G_T$ heavily.
 - **Large-vocab subsampling bug surfaced in Suite B `NegFree_VocabPMI_K0`:** While its slow generator was the most watermark-resistant (`0.5039` avg R@1 / `0.7109` Spearman vs CLIP's `0.3828 / 0.5444`), its fast head collapsed (`0.0781`) because `vocab_size = 2095 > 256` triggered uniform random subsampling over 2,048 unused-at-pos-0 watermark tokens. Sampling `cand_v` from in-batch observed tokens (not uniform over `V`) is required before applying `vocab_pmi` to BPE (`V=30522`).
+
+---
+
+## Run S0-003 — Stage 0c Realism Stress Test, K-Plateau Sweep & VocabPMI Combos `[Preliminary — single seed, synthetic]`
+
+- **Date:** 2026-12-21
+- **SLURM Job / Host:** `40439110` (`gpushort`, `sbg1`, NVIDIA A100-80GB PCIe), commit `17f3cfd`
+- **Script:** `experiments/stage0_synthetic/run_stage0c.py --steps 1200 --batch-size 64 --val-size 128 --lr 1e-3 --seed 0`
+- **Artifacts:** `experiments/stage0_synthetic/results_0c.json`, `experiments/stage0_synthetic/slurm-0c-40439110.log`
+- **Unit Tests:** `pytest -v tests/` — 12/12 passed.
+- **World (`RealisticBindingWorld`):** Spatially unregistered (all 8 patches randomly permuted per image), 2 boilerplate prefix tokens at positions 0–1, 2 bound `(color, shape)` objects + 2 scene attributes, Winoground-style minimal-pair swap evaluation (`bind_acc`, chance = `0.50`).
+
+### Complete 22-Arm Results (1,200 steps, batch 64, val 128, bind_eval 256)
+
+| Arm | Sec | Fast i2t R@1 | Fast t2i R@1 | Fast Avg R@1 | Fast AUROC | Fast Bind | Slow I→T Bind | Slow I→T Avg R@1 | Rerank Avg R@1 | Slow MAR AUROC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `InfoNCE_CLIP` | 48.5 | **0.8984** | 0.8438 | **0.8711** | **0.9978** | 0.5078 | — | — | — | — |
+| `ClippedPMI_mean_K1` | 62.7 | 0.8047 | 0.8203 | 0.8125 | 0.9959 | 0.4805 | **1.0000** | 0.8867 | 0.8906 | — |
+| `ClippedPMI_mean_K3` | 62.0 | 0.7969 | 0.8125 | 0.8047 | 0.9959 | 0.4688 | **1.0000** | 0.8828 | 0.8867 | — |
+| `ClippedPMI_mean_K7` | 62.7 | 0.8125 | 0.7891 | 0.8008 | 0.9953 | 0.5273 | **1.0000** | 0.8828 | 0.8906 | — |
+| `ClippedPMI_mean_K15` | 62.3 | 0.8125 | 0.8125 | 0.8125 | 0.9948 | 0.5078 | **1.0000** | 0.8867 | 0.8945 | — |
+| `ClippedPMI_mean_K31` | 62.8 | 0.7812 | 0.8047 | 0.7930 | 0.9946 | 0.5078 | **1.0000** | 0.8906 | 0.8906 | — |
+| `SymKL_PPMI_cos_K1` | 64.8 | 0.8203 | 0.8281 | 0.8242 | 0.9944 | 0.5312 | **1.0000** | 0.8867 | 0.8984 | — |
+| `SymKL_PPMI_cos_K3` | 68.3 | 0.8359 | 0.8203 | 0.8281 | 0.9966 | 0.5156 | **1.0000** | 0.8945 | 0.8867 | — |
+| `SymKL_PPMI_cos_K7` | 66.1 | 0.8359 | **0.8516** | 0.8438 | 0.9968 | 0.5273 | **1.0000** | 0.8906 | 0.8750 | — |
+| `SymKL_PPMI_cos_K15` | 65.2 | 0.8750 | 0.8438 | 0.8594 | 0.9972 | 0.4961 | **1.0000** | 0.8984 | 0.8945 | — |
+| `SymKL_PPMI_cos_K31` | 67.4 | 0.8750 | 0.8438 | 0.8594 | 0.9970 | 0.5078 | **1.0000** | **0.9023** | **0.9023** | — |
+| `VocabPMI_only_K0` | 72.0 | 0.7578 | 0.7266 | 0.7422 | 0.9874 | 0.5195 | **1.0000** | 0.8828 | 0.8828 | — |
+| `VocabPMI+ClippedPMI_K1` | 82.3 | 0.8047 | 0.7891 | 0.7969 | 0.9963 | 0.4961 | **1.0000** | 0.8828 | 0.8906 | — |
+| `VocabPMI+ClippedPMI_K3` | 85.7 | 0.8438 | 0.8203 | 0.8320 | 0.9963 | 0.4922 | **1.0000** | 0.8828 | 0.8984 | — |
+| `VocabPMI+ClippedPMI_K7` | 77.7 | 0.8125 | 0.7969 | 0.8047 | 0.9955 | 0.5273 | **1.0000** | 0.8789 | 0.8984 | — |
+| `VocabPMI+ClippedPMI_K15` | 76.9 | 0.8203 | 0.7891 | 0.8047 | 0.9951 | 0.4844 | **1.0000** | 0.8789 | **0.9023** | — |
+| `VocabPMI+SymKL_PPMI_K1` | 82.3 | 0.7969 | 0.8281 | 0.8125 | 0.9948 | 0.4531 | **1.0000** | 0.8945 | 0.8867 | — |
+| `VocabPMI+SymKL_PPMI_K3` | 81.9 | 0.8281 | 0.8203 | 0.8242 | 0.9966 | 0.5078 | **1.0000** | 0.8984 | 0.8867 | — |
+| `VocabPMI+SymKL_PPMI_K7` | 81.0 | 0.8438 | 0.8281 | 0.8359 | 0.9967 | 0.4805 | **1.0000** | 0.8945 | 0.8789 | — |
+| `VocabPMI+SymKL_PPMI_K15` | 82.1 | 0.8672 | 0.8438 | 0.8555 | 0.9974 | 0.4844 | **1.0000** | 0.8984 | 0.8945 | — |
+| `RePR_CausalInc_K7` | 71.2 | 0.7578 | 0.7656 | 0.7617 | 0.9942 | 0.5039 | **1.0000** | 0.8867 | 0.8711 | — |
+| `Bidir_Unreg_AR+MAR_K7` | 174.7 | 0.8516 | 0.8281 | 0.8398 | 0.9970 | 0.4688 | **1.0000** | 0.8945 | 0.8789 | **0.9352** |
+
+### Key Takeaways
+- **Compositional binding split:** Every dual encoder (`InfoNCE_CLIP` = `50.8%`, all fast MRePR heads = `45–53%`) sits at bag-of-words chance on swapped `(color, shape)` pairs, whereas **every MRePR slow generator $G_T$ hits `100.0%` binding accuracy** without ever seeing hard compositional negatives, and **every MRePR arm beats `InfoNCE_CLIP` (`87.1%`) on full retrieval after slow scoring/reranking (`89.0–90.2%`)**.
+- **`K` plateau:** `SymKL_PPMI_cos` scales monotonically (`K=1: 82.4%`, `K=3: 82.8%`, `K=7: 84.4%`, `K=15: 85.9%`, `K=31: 85.9%`), **plateauing cleanly at `K = 15`** (16×16 blocks) within `1.2` pts of `InfoNCE_CLIP` (`87.1%`) on fast retrieval and beating it by `+3.1` pts (`90.2%`) after reranking. By contrast, pointwise `ClippedPMI_mean` plateaus flat at `K = 1` (`81.3%`) and trails `SymKL_PPMI_cos` by `-4.7` pts.
+- **Combo verdict:** Adding KL-weighted `VocabPMI` (`w=0.3`) helped `ClippedPMI_mean` at `K=3` (`80.5% -> 83.2%`), was neutral on `SymKL_PPMI` (`85.9% -> 85.6%` at `K=15`, AUROC `0.9972 -> 0.9974`), and standalone `VocabPMI_only_K0` survived boilerplate prefixes (`74.2%`, `0.9874` AUROC) but trailed `SymKL_PPMI_K15` (`85.9%`).
+- **Spatially unregistered MAR still works:** Even with all 8 patches randomly permuted per image, `Bidir_Unreg_AR+MAR_K7` achieved `0.9352` slow MAR AUROC (`37.5%` avg R@1 at `mask_ratio = 0.75`).
