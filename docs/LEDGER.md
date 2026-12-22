@@ -192,3 +192,18 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **`S1-006` — Large-Negative / Hybrid Amortization Ablation:** Test whether increasing $K$ (e.g., cached cross-attention KV for $K=63/127$) or comparing pure PMI vs CoCa-style hybrid PMI + InfoNCE closes any remaining gap on coarse retrieval while preserving slow generative reranking and compositional binding.
 - **`S2-001` — Stage 2 Iter-2 Continuous Latent MAR (RePR §5.4):** Freeze Stage 1 semantic image patches as continuous MAR targets (replacing noisy raw RGB pixels where `slow_mar_t2i` OOD Flickr AUROC stalled at 0.50) and test online EMA/SIGReg continuous latent prediction.
 - **`S3-001` — Stage 3 Audio/Music Transfer:** Port the winning Stage 1b/2 multimodal PMI recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding, comparing against `CLAP` and `PLAP`.
+
+
+### S1-007 — Model-Size Scaling Ladder (`T / S / B / L`, 25k steps, `gen_warmup=0`, Fixed MAR `T→I` Scale) `[Running]`
+- **Commit:** `33e08bf` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl`)
+- **Purpose:** Measure parameter scaling exponent $\alpha_N$ (`ViT-T/16 → S/16 → B/16 → L/16`) on identical 25k-step 100% `caption_original` MONET data (`B=128`, `eval_every=5000`, `gen_warmup_steps=0`) comparing parameter-matched `CLIP` against fixed bidirectional `mrepr_bidir_s1b` (`repr_every=4`, `mar_t2i_every=1`, `kl_temp=0.35`, `media_mask_ratio_cm=(0,0)`, exact full-image MAR `T→I` sum scale).
+- **Submitted SLURM Jobs:**
+  - `40693695` (`andrena`, `03:00:00`): `clip` `tiny` (`192d × 12L`, `lr=3e-4`)
+  - `40449611` (`COMPLETED`, `sbg9`): `clip` `small` (`384d × 12L`, `lr=3e-4`, MONET mR `0.2140`)
+  - `40693696` (`andrena`, `04:00:00`): `clip` `base` (`768d × 12L`, `lr=3e-4`)
+  - `40693697` (`andrena`, `08:00:00`): `clip` `large` (`1024d × 24L`, `lr=2e-4`, `grad_checkpointing=True`)
+  - `40693698` (`andrena`, `03:00:00`): `mrepr_bidir_s1b` `tiny` (`192d × 12L`, dec `4L`, `lr=3e-4`)
+  - `40693699` (`andrena`, `04:00:00`): `mrepr_bidir_s1b` `small` (`384d × 12L`, dec `6L`, `lr=3e-4`)
+  - `40693700` (`andrena`, `08:00:00`): `mrepr_bidir_s1b` `base` (`768d × 12L`, dec `6L`, `lr=3e-4`, `grad_checkpointing=True`)
+  - `40693701` (`sae` `80G|141G`, `16:00:00`): `mrepr_bidir_s1b` `large` (`1024d × 24L`, dec `8L`, `lr=2e-4`, `grad_checkpointing=True`)
+- **Future Idea Logged (`S2-002`, not changing course now):** JEM (`arXiv:2610.10013`) categorical patch heads ($K=4096$ with marginal/conditional entropy InfoMax) as an online, zero-MC, exact-nat semantic target for `T→I` / `T→Audio` PMI (replacing raw-pixel MAR without needing a frozen tokenizer or 2-stage Iter-2 freeze).
