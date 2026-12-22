@@ -35,7 +35,10 @@ def main():
             "mrepr_bidir_s1b",
         ],
     )
+    p.add_argument("--model-size", type=str, default="small", choices=["tiny", "small", "base", "large"])
+    p.add_argument("--grad-checkpointing", action="store_true")
     p.add_argument("--run-name", type=str, default=None)
+    p.add_argument("--wandb-group", type=str, default="stage1-monet-vits")
     p.add_argument("--out-dir", type=str, default="/gpfs/scratch/acw749/sharing_is_caring/stage1")
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--max-steps", type=int, default=25000)
@@ -64,12 +67,15 @@ def main():
         torch.backends.cudnn.allow_tf32 = True
 
     job_id = os.environ.get("SLURM_JOB_ID", "local")
-    run_name = args.run_name or f"{args.recipe}-vits-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
+    sz_tag = {"tiny": "vitt", "small": "vits", "base": "vitb", "large": "vitl"}[args.model_size]
+    run_name = args.run_name or f"{args.recipe}-{sz_tag}-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
     run_dir = Path(args.out_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
     model = Stage1LitModule(
         recipe=args.recipe,
+        model_size=args.model_size,
+        grad_checkpointing=args.grad_checkpointing,
         max_steps=args.max_steps,
         warmup_steps=args.warmup_steps,
         lr=args.lr,
@@ -78,7 +84,7 @@ def main():
         mar_t2i_every_n_steps=args.mar_t2i_every,
         gen_warmup_steps=args.gen_warmup_steps,
         repr_every_n_steps=args.repr_every,
-        compile_model=(not args.no_compile),
+        compile_model=(not args.no_compile and not args.grad_checkpointing),
     )
     dm = MONETDataModule(
         batch_size=args.batch_size,
@@ -110,7 +116,7 @@ def main():
             entity=args.wandb_entity,
             name=run_name,
             save_dir=str(run_dir),
-            group="stage1-monet-vits",
+            group=args.wandb_group,
             log_model=False,
         )
         logger.experiment.config.update(vars(args), allow_val_change=True)

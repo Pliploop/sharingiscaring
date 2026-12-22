@@ -40,6 +40,7 @@ class MatchedCLIP(nn.Module):
             grid=list(cfg.grid) if cfg.grid is not None else None,
             max_len=cfg.num_patches + 16,
             init_values=1e-4,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
         self.text_emb = nn.Embedding(cfg.vocab_size, cfg.enc_dim)
         self.text_encoder = RoPEViT(
@@ -49,6 +50,7 @@ class MatchedCLIP(nn.Module):
             grid=None,
             max_len=cfg.max_text_len + 16,
             init_values=1e-4,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
         self.repr_media_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
         self.repr_text_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
@@ -76,8 +78,44 @@ class MatchedCLIP(nn.Module):
         return {"total": loss, "logit_scale": scale.detach()}
 
 
-def make_stage1_recipe(recipe: str, vocab_size: int, bos_id: int, mask_id: int, pad_id: int, max_text_len: int = 64) -> tuple[str, MRePRConfig]:
-    """Return (model_kind, MRePRConfig) for Stage 1 ViT-S/16 (384d, 12L) shootout recipes."""
+MODEL_SIZE_PRESETS: dict[str, dict[str, int]] = {
+    "tiny": dict(
+        enc_dim=192, enc_depth=12, enc_heads=3, repr_dim=192,
+        mar_dec_dim=192, mar_dec_depth=4, mar_dec_heads=3, flow_width=256, flow_depth=3,
+        text_dec_depth=4, text_dec_heads=3, pmi_eval_chunk=512,
+    ),
+    "small": dict(
+        enc_dim=384, enc_depth=12, enc_heads=6, repr_dim=384,
+        mar_dec_dim=384, mar_dec_depth=6, mar_dec_heads=6, flow_width=512, flow_depth=3,
+        text_dec_depth=6, text_dec_heads=6, pmi_eval_chunk=512,
+    ),
+    "base": dict(
+        enc_dim=768, enc_depth=12, enc_heads=12, repr_dim=512,
+        mar_dec_dim=768, mar_dec_depth=6, mar_dec_heads=12, flow_width=768, flow_depth=3,
+        text_dec_depth=6, text_dec_heads=12, pmi_eval_chunk=256,
+    ),
+    "large": dict(
+        enc_dim=1024, enc_depth=24, enc_heads=16, repr_dim=768,
+        mar_dec_dim=1024, mar_dec_depth=8, mar_dec_heads=16, flow_width=1024, flow_depth=3,
+        text_dec_depth=8, text_dec_heads=16, pmi_eval_chunk=128,
+    ),
+}
+
+
+def make_stage1_recipe(
+    recipe: str,
+    vocab_size: int,
+    bos_id: int,
+    mask_id: int,
+    pad_id: int,
+    max_text_len: int = 64,
+    model_size: str = "small",
+    grad_checkpointing: bool = False,
+) -> tuple[str, MRePRConfig]:
+    """Return (model_kind, MRePRConfig) for Stage 1 shootout & T/S/B/L scaling recipes."""
+    if model_size not in MODEL_SIZE_PRESETS:
+        raise ValueError(f"Unknown model_size={model_size}; expected one of {list(MODEL_SIZE_PRESETS)}")
+    sz = MODEL_SIZE_PRESETS[model_size]
     shared = dict(
         patch_dim=768,
         num_patches=196,
@@ -87,29 +125,18 @@ def make_stage1_recipe(recipe: str, vocab_size: int, bos_id: int, mask_id: int, 
         bos_token_id=bos_id,
         mask_token_id=mask_id,
         pad_token_id=pad_id,
-        enc_dim=384,
-        enc_depth=12,
-        enc_heads=6,
-        repr_dim=384,
-        # Generators
-        mar_dec_dim=384,
-        mar_dec_depth=6,
-        mar_dec_heads=6,
-        flow_width=512,
-        flow_depth=3,
+        **sz,
         mar_n_mc=16,
         mar_t_mu=1.2,
         mar_t_sigma=1.2,
         text_mode="ar",
-        text_dec_depth=6,
-        text_dec_heads=6,
         cond_drop=0.2,
         text_label_smoothing=0.03,
-        pmi_eval_chunk=512,
         # Static 25% FLIP token drop (exact 147 patches/img) + static MAR view counts -> zero torch.compile recompiles!
         media_mask_ratio_cm=(0.25, 0.25),
         mar_mask_b_min=0.85,
         static_mar_masks=True,
+        grad_checkpointing=grad_checkpointing,
     )
     if recipe == "clip":
         return "clip", MRePRConfig(**shared, w_gen_text=0.0, w_gen_media=0.0, w_i2t=0.0, w_t2i=0.0, w_i2i=0.0)
@@ -207,6 +234,8 @@ class Stage1LitModule(pl.LightningModule):
     def __init__(
         self,
         recipe: str = "mrepr_ar_symkl_k15",
+        model_size: str = "small",
+        grad_checkpointing: bool = False,
         max_steps: int = 25000,
         warmup_steps: int = 2500,
         lr: float = 3e-4,
@@ -229,6 +258,8 @@ class Stage1LitModule(pl.LightningModule):
             mask_id=self.tokenizer.mask_token_id,
             pad_id=self.tokenizer.pad_token_id,
             max_text_len=max_text_len,
+            model_size=model_size,
+            grad_checkpointing=grad_checkpointing,
         )
         self.net: nn.Module = MatchedCLIP(self.mcfg) if self.model_kind == "clip" else MultimodalRePR(self.mcfg)
         self.mar_t2i_every_n_steps = mar_t2i_every_n_steps

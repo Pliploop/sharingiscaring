@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from src.networks.audio.gen_vit import FlowHead
 from src.networks.rope_vit import RoPEViT
@@ -135,6 +136,7 @@ class DiscreteTextGenerator(nn.Module):
         bos_token_id: int = 1,
         mask_token_id: int = 2,
         pad_token_id: int = 0,
+        grad_checkpointing: bool = False,
     ):
         super().__init__()
         assert mode in ("ar", "mdlm")
@@ -145,6 +147,7 @@ class DiscreteTextGenerator(nn.Module):
         self.bos_token_id = bos_token_id
         self.mask_token_id = mask_token_id
         self.pad_token_id = pad_token_id
+        self.grad_checkpointing = grad_checkpointing
 
         self.tok_emb = nn.Embedding(vocab_size, dim)
         self.pos_emb = nn.Parameter(torch.randn(1, max_len + 1, dim) * 0.02)
@@ -187,7 +190,10 @@ class DiscreteTextGenerator(nn.Module):
                 mem_val = torch.cat([val_null, media_valid], dim=1)
 
         for blk in self.blocks:
-            x = blk(x, mem, is_causal=is_causal, self_valid_mask=self_val, mem_valid_mask=mem_val)
+            if self.grad_checkpointing and self.training and torch.is_grad_enabled():
+                x = checkpoint(blk, x, mem, is_causal, self_val, mem_val, use_reentrant=False)
+            else:
+                x = blk(x, mem, is_causal=is_causal, self_valid_mask=self_val, mem_valid_mask=mem_val)
         return self.lm_head(self.norm(x))
 
     def forward_logits(
@@ -251,6 +257,7 @@ class ContinuousMARGenerator(nn.Module):
         t_uniform_prob: float = 0.1,
         t_clip: float = 0.05,
         g_t_floor: float = 0.33,
+        grad_checkpointing: bool = False,
     ):
         super().__init__()
         self.patch_dim = patch_dim
@@ -274,6 +281,7 @@ class ContinuousMARGenerator(nn.Module):
             grid=grid,
             max_len=max_text_len + 16,
             init_values=1e-4,
+            grad_checkpointing=grad_checkpointing,
         )
         self.flow_head = FlowHead(target_dim=patch_dim, cond_dim=dec_dim, width=flow_width, depth=flow_depth)
 
@@ -455,6 +463,7 @@ class MRePRConfig:
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
     static_mar_masks: bool = False  # fixed per-row MAR counts for zero-recompile torch.compile
+    grad_checkpointing: bool = False  # activation checkpointing for Base/Large models
 
 
 class MultimodalRePR(nn.Module):
@@ -473,6 +482,7 @@ class MultimodalRePR(nn.Module):
             grid=list(cfg.grid) if cfg.grid is not None else None,
             max_len=cfg.num_patches + 16,
             init_values=1e-4,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
         # Indicator embedding for RePR's asymmetrized unimodal increment p (App. A.3)
         self.inc_indicator = nn.Parameter(torch.randn(1, 1, cfg.enc_dim) * 0.02)
@@ -486,6 +496,7 @@ class MultimodalRePR(nn.Module):
             grid=None,
             max_len=cfg.max_text_len + 16,
             init_values=1e-4,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
 
         # Linear representation heads R_I, R_T (linear projection preserves zero-shot local grounding!)
@@ -510,6 +521,7 @@ class MultimodalRePR(nn.Module):
             bos_token_id=cfg.bos_token_id,
             mask_token_id=cfg.mask_token_id,
             pad_token_id=cfg.pad_token_id,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
         self.media_gen = ContinuousMARGenerator(
             patch_dim=cfg.patch_dim,
@@ -524,6 +536,7 @@ class MultimodalRePR(nn.Module):
             max_text_len=cfg.max_text_len,
             t_mu=cfg.mar_t_mu,
             t_sigma=cfg.mar_t_sigma,
+            grad_checkpointing=cfg.grad_checkpointing,
         )
 
     def _encode_media_tokens(
