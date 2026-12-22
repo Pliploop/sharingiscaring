@@ -22,7 +22,19 @@ from src.models.lit_stage1 import Stage1LitModule
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--recipe", type=str, required=True, choices=["clip", "mrepr_ar_symkl_k15", "mrepr_bidir_ar_mar_k15", "mrepr_ar_clipped_k7"])
+    p.add_argument(
+        "--recipe",
+        type=str,
+        required=True,
+        choices=[
+            "clip",
+            "mrepr_ar_symkl_k15",
+            "mrepr_bidir_ar_mar_k15",
+            "mrepr_ar_clipped_k7",
+            "mrepr_ar_s1b",
+            "mrepr_bidir_s1b",
+        ],
+    )
     p.add_argument("--run-name", type=str, default=None)
     p.add_argument("--out-dir", type=str, default="/gpfs/scratch/acw749/sharing_is_caring/stage1")
     p.add_argument("--batch-size", type=int, default=128)
@@ -33,6 +45,8 @@ def main():
     p.add_argument("--weight-decay", type=float, default=0.04)
     p.add_argument("--max-text-len", type=int, default=64)
     p.add_argument("--mar-t2i-every", type=int, default=4)
+    p.add_argument("--gen-warmup-steps", type=int, default=0)
+    p.add_argument("--repr-every", type=int, default=1)
     p.add_argument("--caption-policy", type=str, default="original", choices=["original", "mixed"])
     p.add_argument("--num-workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=17)
@@ -62,6 +76,8 @@ def main():
         weight_decay=args.weight_decay,
         max_text_len=args.max_text_len,
         mar_t2i_every_n_steps=args.mar_t2i_every,
+        gen_warmup_steps=args.gen_warmup_steps,
+        repr_every_n_steps=args.repr_every,
         compile_model=(not args.no_compile),
     )
     dm = MONETDataModule(

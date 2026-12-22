@@ -1,22 +1,26 @@
 # Tasks — SharingIsCaring (Multimodal RePR)
 
 ## Backlog
-- Stage 2 Iter-2 continuous latent MAR: freeze Stage 1 $R_I$ patches as MAR targets (RePR §5.4).
-- Stage 3 Audio/Music transfer: AudioSetCaps + WavCaps + Song Describer / FGMCaps / loudness-flat grounding.
+- **S1-003 Clean/Mixed Caption Control (`--caption-policy mixed`):** decouple noisy web alt-text SEO boilerplate from generative PMI sample efficiency by comparing `clip` vs `mrepr_bidir_s1b` on 50/50 alt-text + Florence-2 captions.
+- **S1-004 Step-Matched 45k CLIP Control:** provide an equal-step (`5.76M` pairs) CLIP baseline alongside our equal-compute 25k CLIP baseline for evaluating Stage 1b (`S1-002`).
+- **S1-005 Fluency-Matched Compositional Eval (SugarCrepe / Winoground):** measure visual attribute/relation binding without the language-prior PMI inversion observed on ungrammatical `swap_order` foils.
+- **S1-006 Larger-$K$ Cached-KV Cross-Attn & Pure-PMI vs CoCa Hybrid Control:** test whether $K=15 \to 63/127$ or a hybrid control isolates coarse instance-discrimination scaling from generative PMI geometry.
+- **S2-001 Stage 2 Iter-2 Continuous Latent MAR (RePR §5.4):** freeze Stage 1 semantic patches as continuous MAR targets (and test online EMA/SIGReg continuous latent targets) to overcome raw-RGB pixel MAR semantic limits.
+- **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-- **Stage 1 MONET 25k shootout (100% `caption_original`, ViT-S/16, W&B `jul-guinot/Sharing-Is-Caring`):** test whether our top 2 MRePR recipes beat parameter-matched `CLIP` on fast retrieval, top-20 `bank_z` generative reranking, and compositional attribute/order binding across `monet_heldout` (`orig100`), `monet_florence`, `flickr30k`, and `coco`.
-  - `clip` — SLURM `40449611` (`andrena`, 12 CPUs / 64G)
-  - `mrepr_ar_symkl_k15` — SLURM `40449612` (`andrena`, 12 CPUs / 64G)
-  - `mrepr_bidir_ar_mar_k15` — SLURM `40449613` (`sae`, 12 CPUs / 64G)
+- **S1-001 Stage 1 MONET 25k Shootout (`mrepr_bidir_ar_mar_k15` finishing):**
+  - `mrepr_bidir_ar_mar_k15` — SLURM `40453360` (`andrena`, `sbg13`, past step 12.5k/25k, ~2h left; W&B `vmyd6qxd`).
+- **S1-002 Stage 1b MONET 45k Fix Bundle (`RDR-005`: 20k gen warmup + 25k lazy RePR `every=4`, exact full-image MAR `T→I` sum scale, `kl_temp=0.35`, 0% image masking, `cond_drop=0.1`):**
+  - `mrepr_ar_s1b` — SLURM `40637246` (`andrena`, 12 CPUs / 64G / 8 workers).
+  - `mrepr_bidir_s1b` — SLURM `40637247` (`andrena`, 12 CPUs / 64G / 8 workers, `--mar-t2i-every 1`).
 
 ## Agent Done (Needs Review)
-- Clean detached fork of core `nCLAP` primitives + borrowed `llm-retrieval` PMI/metrics utilities (`src/`, `tests/`, `docs/`).
-- `MultimodalRePR` implementation (`src/models/mrepr.py`) with 12/12 unit tests passing.
-- Stage 0 synthetic PMI sanity check (`job 40435515`, `experiments/stage0_synthetic/results.json`).
-- Stage 0b synthetic PMI upgrades (`job 40437567`, `experiments/stage0_synthetic/results_0b.json`): 4 MRePR variants beat `InfoNCE_CLIP` on simple compositional world (`ClippedPMI_mean_K7` `57.0%`, `NegFree_VocabPMI_K0` `56.6%`, `SymKL_PPMI_K15_cos` `55.9%`/`58.2%` rerank vs CLIP `53.5%`).
-- Stage 0c realism stress test & `K`-plateau (`job 40439110`, `experiments/stage0_synthetic/results_0c.json`): `SymKL_PPMI_cos` plateaus at **`K=15`** (`85.9%` fast / `90.2%` reranked vs CLIP `87.1%`); **all slow $G_T$ hit `100.0%` compositional binding** vs `50.8%` for CLIP & fast encoders; unregistered MAR hits `0.9352` AUROC.
-- Stage 1 MONET 224×224 cache + offline BERT smoke check (`scripts/check_monet_ready.py`).
+- **S1-001 Completed 25k Runs (`clip` `40449611` & `mrepr_ar_symkl_k15` `40449612`) + Diagnostic Post-Mortem:** matched CLIP (`0.2140` MONET mR) beats `mrepr_ar_k15` (`0.0936`, reranked `0.1215`); diagnostics prove ~100% amortization fidelity (`0.377` vs `0.372`) with weak scratch $G_T$ (`0.044 nats/tok`) as bottleneck, and uncover `150,000×` MAR `T→I` scale bug (`RDR-005`).
+- **4-Tab Research Workspace (`docs/workspace/index.html` + `build.py`) & Decision Log (`RDR-001`–`RDR-005`):** synced Slides, Living Paper (with collapsible "What Didn't Work & Why"), Technical Report, and Kanban board.
+- **Stage 1 Pipeline & Speedup Pass (`2ea4caf`, `7d845f9`):** FlashAttention SDPA $G_T$, static `.compile()` (`1.53×–2.71×`), `eager_eval()`, vectorized GPU `fast_auroc` (`427s -> 87s` eval), 100% `caption_original` multi-process stream (`3.16×`).
+- **Stage 0 / 0b / 0c Synthetic Sanity Checks (`40435515`, `40437567`, `40439110`):** verified `SymKL_PPMI_cos` at $K=15$ (`RDR-003`), beat CLIP on synthetic fast & reranked retrieval, and confirmed `100.0%` slow $G_T$ swap binding.
+- **Clean Detached Repo Scaffold (`38d7fee`) & Core `MultimodalRePR` (`src/models/mrepr.py`, 15/15 unit tests passing).**
 
 ## Understood / Integrated
 *(Only the researcher moves items here.)*

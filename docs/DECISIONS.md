@@ -17,3 +17,34 @@
 - **Rejected Alternatives:** Positive-only cross-modal RePR; falling back to InfoNCE (which penalizes false negatives equally).
 - **Revisit When:** Stage 0 synthetic results land.
 - **Evidence:** Pending Stage 0 (`experiments/stage0_synthetic/`).
+
+
+### RDR-003: Adopt `SymKL_PPMI_cos` at $K=15$ over Raw MSE, `ClippedPMI_mean`, and Positive-Only ($K=0$)
+- **Date / Status:** 2026-12-21 | `Active` *(supersedes the provisional $K \in \{3, 7\}$ MSE default in RDR-002)*
+- **Context:** Stage 0 (`S0-001`) showed positive-only $K=0$ global MSE collapses (`20.3%` fast i2t R@1, `0.240` off-diag Spearman), while unclipped raw MSE wastes gradient on `-18`-nat contradictions. Stage 0c (`S0-003`) stress-tested realism (permuted spatially unregistered patches, boilerplate prefixes, Winoground-style swaps) across a full $K$-sweep.
+- **Decision:** Standardize cross-modal amortization on **symmetric soft-target KL + clipped-PMI anchor (`SymKL_PPMI_cos`)** over square $G \times G$ blocks at **$K=15$ ($G=16$)** with cosine-normalized heads and learnable temperature.
+- **Rationale:** Observed (`S0-003`, job `40439110`): `SymKL_PPMI_cos` clearly beats `ClippedPMI_mean` (`85.9%` vs `81.3%`) under boilerplate + multi-object realism and plateaus cleanly at $K=15$ (`K=1: 82.4%`, `K=3: 82.8%`, `K=7: 84.4%`, `K=15: 85.9%`, `K=31: 85.9%` vs CLIP `87.1%`, reaching `90.2%` reranked). Truly negative-free `VocabPMI_K0` survived boilerplate (`74.2%`) via KL position weighting, but was neutral on top of `SymKL_PPMI_cos` (`85.6%`) at +25% step cost.
+- **Rejected Alternatives:** Positive-only $K=0$ global MSE (collapsed); unclipped MSE (dominated by negative tail); `ClippedPMI_mean` (weaker under variable-length realistic captions); $K=31$ (2× PMI compute with 0.0 pt gain over $K=15$).
+- **Revisit When:** If Stage 1b/2 shows $K=15$ soft-target blocks still under-contrast on 100M-concept web data compared to full-batch $B=128$ InfoNCE.
+- **Evidence:** `docs/LEDGER.md` `S0-001`, `S0-002`, `S0-003`; `experiments/stage0_synthetic/results_{0b,0c}.json`.
+
+### RDR-004: Standardize Stage 1 MONET on 100% Real Web Alt-Text (`caption_original`) + 4-Gallery Zero-Leakage Suite
+- **Date / Status:** 2026-12-21 | `Active`
+- **Context:** Initial Stage 1 data code ported the 50/50 `caption_original` / `caption_florence-2-large` mix, which risks confounding from-scratch representation learning with synthetic VLM caption distillation.
+- **Decision:** Default Stage 1 MONET training to **100% `caption_original`** (80% LAION / 20% COYO) and evaluate on four zero-leakage galleries (`monet_heldout` `orig100-heldout.pt`, `monet_florence`, `flickr30k`, `coco`) across native/cosine/bank-centred fast readouts, standalone slow $G_T$/$G_I$ PMI (`raw_ll`, `uncond_pmi`, `bank_pmi`, `content_pmi`, `mar_t2i`), top-20 `bank_z` reranking, and deterministic attribute/order compositional swaps.
+- **Rationale:** Matches `nCLAP`'s `orig100_1221` clean real-data protocol with zero synthetic VLM teacher leakage. Digests and source IDs from all eval pools (including both `orig100-heldout.pt` and `image-heldout.pt`) are excluded from training.
+- **Rejected Alternatives:** 50/50 Florence-2 synthetic mix as primary benchmark (retained as optional `--caption-policy mixed` diagnostic control in `S1-003`).
+- **Revisit When:** When running `S1-003` to decouple noisy alt-text SEO boilerplate from generative sample efficiency.
+- **Evidence:** `src/data/monet.py`, `src/callbacks/stage1_eval.py`, commit `2ea4caf` / `7d845f9`.
+
+### RDR-005: Stage 1b — Exact Full-Image MAR `T→I` Scale, Sharp `kl_temp=0.35`, No Masking Handicap, and Compute-Matched Gen-Warmup + Lazy RePR
+- **Date / Status:** 2026-12-22 | `Active`
+- **Context:** Stage 1 (`S1-001`) showed matched `clip` beat `mrepr_ar_k15` at 25k steps (`0.2140` vs `0.0936` MONET mR), while diagnostics proved three concrete root causes:
+  1. **Teacher ceiling, not amortization failure:** `fast_sub` (`0.3771`) ≈ `slow_uncond_pmi` (`0.3719`) on `monet_heldout_160`, while $G_T$ only reached `0.0443 nats/tok` (`PPL 37.1 vs 38.7`), spending ~65% of wall-clock time running `K=15` PMI passes over a weak early LM.
+  2. **`150,000×` MAR `T→I` scale bug:** `estimate_pmi` averaged over `patch_dim=768` and averaged over `p_rep` instead of summing over masked patches, yielding `mar_pos = +2e-5` vs `mar_neg = -2e-5` → uniform `softmax(T/1.0)` targets in `SymKL_PPMI`. Yet `mrepr_bidir` *still* beat `mrepr_ar` on every gallery at step 10k (`+9–22%` mR, `+48%` $G_T$ visual gain) via visual backbone supervision!
+  3. **Temperature & visibility handicaps:** `kl_temp=1.0` was too flat for `~0.7-nat` early web PMI gaps, `media_mask_ratio_cm=(0.25, 0.25)` hid 25% of patches from MRePR while CLIP saw 100%, and `cond_drop=0.2` dropped 20% of image conditioning.
+- **Decision:** Launch Stage 1b (`mrepr_ar_s1b`, `mrepr_bidir_s1b`) with: (1) exact Euclidean `.sum(dim=-1)` over `patch_dim` × `n_masked` in `estimate_pmi` (restoring $O(1\text{–}5)$ full-image MAR `T→I` scale), (2) `kl_temp=0.35`, `media_mask_ratio_cm=(0.0, 0.0)`, `cond_drop=0.1`, `text_label_smoothing=0.01`, and (3) compute-matched **20k pure generator warmup + 25k joint training with lazy `repr_every_n_steps=4`** (45k total generator steps in the *same* single-GPU ~2–2.5h budget as 25k Stage 1).
+- **Rationale:** Observed (`S1-001`): pure generator steps run ~3× faster (`~70–135 ms/step`), giving 1.8× more generator optimization in equal wall-clock time while fixing the `150,000×` `T→I` uniform-target bug and sharp-target dilution.
+- **Rejected Alternatives:** Freezing the generator after warmup (would block beneficial shared-encoder feedback from `L_repr` back into $E_I$); keeping `repr_every=1` from step 0 (wastes 65% of early compute distilling a random LM).
+- **Revisit When:** After Stage 1b (`S1-002`) completes and is compared against both 25k (equal compute) and 45k (equal step) CLIP controls.
+- **Evidence:** `docs/LEDGER.md` `S1-001` (`40449611`, `40449612`, `40453360`).

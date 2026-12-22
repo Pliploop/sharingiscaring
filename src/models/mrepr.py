@@ -393,8 +393,8 @@ class ContinuousMARGenerator(nn.Module):
         p1 = self.flow_head(x_t.reshape(-1, P), t.reshape(-1), c1_rep.reshape(-1, D)).reshape(M, n_mc, P)
         p0 = self.flow_head(x_t.reshape(-1, P), t.reshape(-1), c0_rep.reshape(-1, D)).reshape(M, n_mc, P)
 
-        err0 = (p0 - x_rep).pow(2).mean(dim=-1)
-        err1 = (p1 - x_rep).pow(2).mean(dim=-1)
+        err0 = (p0 - x_rep).pow(2).sum(dim=-1)
+        err1 = (p1 - x_rep).pow(2).sum(dim=-1)
         g = repr_g_weight(t, t_floor=self.g_t_floor)
         pmi = (g * (err0 - err1)).mean(dim=-1)
         return pmi.reshape(orig_shape)
@@ -758,10 +758,11 @@ class MultimodalRePR(nn.Module):
         losses: dict[str, torch.Tensor] = {}
 
         # 1. Encode full media & full text (also optionally masked view A_I for cross-modal grounding)
+        run_repr = repr_weight_scale > 0.0
         r_m = float(torch.empty(()).uniform_(*cfg.media_mask_ratio_cm)) if cfg.media_mask_ratio_cm[1] > 0 else 0.0
         keep_ai = keep_mask(torch.ones((B, N), dtype=torch.bool, device=device), r_m) if r_m > 0 else None
         media_toks_cm, media_valid_cm = self._encode_media_tokens(patches, keep=keep_ai)
-        text_toks = self._encode_text_tokens(text_ids, text_mask)
+        text_toks = self._encode_text_tokens(text_ids, text_mask) if (run_repr or cfg.w_gen_media > 0) else None
 
         # 2. Generative loss for G_T (Text AR or MDLM) with modality dropout
         loss_gen_text = patches.new_zeros(())
@@ -800,7 +801,7 @@ class MultimodalRePR(nn.Module):
 
         # 3. Generative loss for G_I (Continuous MAR) with RePR views + optional text conditioning
         loss_gen_media = patches.new_zeros(())
-        need_mar = (cfg.w_gen_media > 0) or (cfg.w_t2i > 0) or (cfg.w_i2i > 0)
+        need_mar = (cfg.w_gen_media > 0) or (run_repr and (cfg.w_t2i > 0 or cfg.w_i2i > 0))
         keep_a = keep_b = keep_ab = target_p = None
         enc_b_vis = val_b = enc_b_full = dec_ab = None
         if need_mar:
@@ -825,7 +826,18 @@ class MultimodalRePR(nn.Module):
             loss_gen_media = 0.5 * (loss_mar_uni + loss_mar_cond)
         losses["gen_media"] = loss_gen_media
 
-        # 4. Representation PMI Factorization Losses (R_I, R_T)
+        # 4. Representation PMI Factorization Losses (R_I, R_T) — completely skipped when repr_weight_scale <= 0!
+        if not run_repr:
+            zero = patches.new_zeros(())
+            losses["repr_vocab_pmi"] = zero
+            losses["repr_i2t"] = zero
+            losses["repr_inc_i2t"] = zero
+            losses["repr_t2i"] = zero
+            losses["repr_i2i"] = zero
+            losses["total"] = cfg.w_gen_text * loss_gen_text + cfg.w_gen_media * loss_gen_media
+            return losses
+
+        assert text_toks is not None
         m_feat = media_toks_cm.detach() if cfg.detach_enc_for_repr else media_toks_cm
         t_feat = text_toks.detach() if cfg.detach_enc_for_repr else text_toks
         r_i = self.repr_media_cm(masked_mean_pool(m_feat, media_valid_cm))  # (B, d)
@@ -1007,7 +1019,7 @@ class MultimodalRePR(nn.Module):
                             pmi_p = self.media_gen.estimate_pmi(
                                 patches_ord, dec_bt_pairs[:, c_idx], dec_b0, n_mc=cfg.mar_n_mc, shared_t_eps=(t_mc, eps_mc)
                             )
-                            pmi_cols.append((pmi_p * masked_w).sum(dim=1) / denom)
+                            pmi_cols.append((pmi_p * masked_w).sum(dim=1))
                         pmi_t2i = torch.stack(pmi_cols, dim=1)
                     else:
                         # Sample P_rep distinct masked patches per item (RePR pRepeat — scales cleanly to 196 patches!)
@@ -1038,11 +1050,13 @@ class MultimodalRePR(nn.Module):
                         )
                         eps_mc = torch.randn((B * p_rep, cfg.mar_n_mc, cfg.patch_dim), device=device, dtype=patches.dtype)
                         pmi_cols = []
+                        n_masked_f = masked_counts.float()
                         for c_idx in range(C):
                             pmi_p = self.media_gen.estimate_pmi(
                                 p_tgt, c1_p[:, c_idx], c0_p, n_mc=cfg.mar_n_mc, shared_t_eps=(t_mc, eps_mc)
                             )  # (B, P_rep)
-                            pmi_cols.append(pmi_p.mean(dim=-1))
+                            # Unbiased MC estimate of full-image masked-patch sum (same O(1-5) scale as I->T nats!)
+                            pmi_cols.append(pmi_p.mean(dim=-1) * n_masked_f)
                         pmi_t2i = torch.stack(pmi_cols, dim=1)  # (B, C)
                 gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
                 loss_t2i = self._cm_repr_loss(gamma * pred_cm, pmi_t2i, block_g)

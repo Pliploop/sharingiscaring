@@ -159,6 +159,45 @@ def make_stage1_recipe(recipe: str, vocab_size: int, bos_id: int, mask_id: int, 
             w_t2i=0.0,
             w_i2i=0.0,
         )
+    # Stage 1b recipes (RDR-005): full 196-patch visibility, sharper kl_temp=0.35, cond_drop=0.1,
+    # lower smoothing (0.01), fixed full-image MAR T->I sum scale, paired with gen-warmup + lazy RePR!
+    shared_s1b = {
+        **shared,
+        "media_mask_ratio_cm": (0.0, 0.0),
+        "cond_drop": 0.1,
+        "text_label_smoothing": 0.01,
+    }
+    if recipe == "mrepr_ar_s1b":
+        return "mrepr", MRePRConfig(
+            **shared_s1b,
+            k_neg=15,
+            pmi_norm="sum",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=0.0,
+            w_i2t=2.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "mrepr_bidir_s1b":
+        return "mrepr", MRePRConfig(
+            **shared_s1b,
+            k_neg=15,
+            pmi_norm="sum",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=8,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=2.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
@@ -176,6 +215,8 @@ class Stage1LitModule(pl.LightningModule):
         max_text_len: int = 64,
         tokenizer_name: str = "bert-base-uncased",
         mar_t2i_every_n_steps: int = 4,
+        gen_warmup_steps: int = 0,
+        repr_every_n_steps: int = 1,
         compile_model: bool = True,
     ):
         super().__init__()
@@ -256,10 +297,20 @@ class Stage1LitModule(pl.LightningModule):
         if self.model_kind == "clip":
             out = self.net(patches, text_ids, text_mask)
         else:
-            ramp = min(1.0, float(self.global_step + 1) / max(1, self.hparams.warmup_steps))
-            # RePR §5.5 lazy MAR PMI cadence: compute heavy T->I / I<->I MAR PMI every N steps (default 4)
-            # while keeping I->T discrete PMI and both generative losses active EVERY step!
-            run_mar_pmi = (self.global_step % max(1, self.mar_t2i_every_n_steps) == 0)
+            gen_warm = max(0, int(self.hparams.gen_warmup_steps))
+            repr_every = max(1, int(self.hparams.repr_every_n_steps))
+            if self.global_step < gen_warm:
+                ramp = 0.0
+            else:
+                j_step = self.global_step - gen_warm
+                if (j_step % repr_every) != 0:
+                    ramp = 0.0
+                else:
+                    ramp = min(1.0, float(j_step + 1) / max(1, self.hparams.warmup_steps))
+            # RePR §5.5 lazy MAR PMI cadence: fire T->I / I<->I on active repr steps matching mar_t2i_every_n_steps
+            run_mar_pmi = (ramp > 0.0) and (
+                ((self.global_step - gen_warm) // repr_every) % max(1, self.mar_t2i_every_n_steps) == 0
+            )
             self.mcfg.w_t2i = self._base_w_t2i if run_mar_pmi else 0.0
             self.mcfg.w_i2i = self._base_w_i2i if run_mar_pmi else 0.0
             try:
@@ -495,6 +546,6 @@ class Stage1LitModule(pl.LightningModule):
                             n_mc=n_mc,
                             shared_t_eps=(t_mc, eps_mc),
                         )
-                        scores_i.append(float(pmi_p.mean().item()))
+                        scores_i.append(float(pmi_p.mean().item()) * float(N - n_vis))
             out[i] = torch.tensor(scores_i)
         return out

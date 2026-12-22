@@ -143,13 +143,52 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - `mrepr_ar_symkl_k15`: `340.3 -> 222.9 ms/step` (**`1.53×`**, 25k GPU ETA `92.9 min`, peak `18.5 GB`)
   - `mrepr_bidir_ar_mar_k15`: `842.6 -> 431.9 ms/step` (**`1.95×`**, 25k GPU ETA `180.0 min`, peak `30.9 GB`)
 
-### S1-001 — Stage 1 MONET Single-GPU Shootout (100% `caption_original`, ViT-S/16, 25k steps) `[Running]`
-- **Commit:** `2ea4caf` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-monet-vits`)
+### S1-001 — Stage 1 MONET Single-GPU Shootout (100% `caption_original`, ViT-S/16, 25k steps) `[Preliminary — 2/3 Complete, Bidir @ 10k]`
+- **Commit:** `2ea4caf` (`clip`) / `7d845f9` (`mrepr_ar_symkl_k15`, `mrepr_bidir_ar_mar_k15`) | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-monet-vits`)
 - **Data:** Curated MONET LAION/COYO 80/20, **100% `caption_original`** (real web alt-text); eval on `monet_heldout` (`orig100-heldout.pt`, 2,048), `monet_florence` (2,048), `flickr30k` (1k/5k), `coco` (5k/25k), plus deterministic `swap_attr` & `swap_order` compositional sets on Flickr30K & COCO, plus full-pool top-20 `bank_z` reranking and slow standalone `raw_ll`/`uncond_pmi`/`bank_pmi`/`content_pmi` + MAR `T->I`.
 - **Shared config:** `B=128`, `max_steps=25000`, `warmup_steps=2500`, `eval_every=2500`, `lr=3e-4` cosine to `1e-6`, `wd=0.04`, `max_text_len=64`, `num_workers=8`, `12 CPUs / 64G RAM`, `seed=17`.
-- **Submitted SLURM Jobs:**
-  - `40449611` (`andrena`, `sic_s1_clip`): `clip` (54.9M matched ViT-S/16 InfoNCE control)
-  - `40449612` (`andrena`, `sic_s1_ar_k15`): `mrepr_ar_symkl_k15` (AR $G_T$ + `SymKL_PPMI_cos` at $K=15$)
-  - `40449613` (`sae`, `sic_s1_bidir`): `mrepr_bidir_ar_mar_k15` (Bidirectional AR $G_T$ + continuous MAR $G_I$, `--mar-t2i-every 4`)
-- **Logs:** `/gpfs/scratch/acw749/sharing_is_caring/slurm/sic_s1_{clip-40449611,ar_k15-40449612,bidir-40449613}.log`
+- **SLURM Jobs & W&B Runs:**
+  - `40449611` (`COMPLETED`, `2h53m`, `sbg9`, `h784njte`): `clip` (54.9M matched ViT-S/16 InfoNCE control)
+  - `40449612` (`COMPLETED`, `2h09m`, `lyw4inxu`): `mrepr_ar_symkl_k15` (AR $G_T$ + `SymKL_PPMI_cos` at $K=15$)
+  - `40453360` (`RUNNING @ step 10k`, `sbg13`, `vmyd6qxd`): `mrepr_bidir_ar_mar_k15` (Bidirectional AR $G_T$ + continuous MAR $G_I$, `--mar-t2i-every 4`)
+- **Observed Results (Step 25,000: `clip` vs `mrepr_ar_k15`; Step 10,000: all 3):**
+  - **Step 25k Fast (`native` mR / AUROC):**
+    - `monet_heldout` (2048): `clip` `0.2140` / `0.9500` vs `mrepr_ar_k15` `0.0936` / `0.8953` (top-20 rerank `0.1215`, `+29.8%` rel)
+    - `monet_florence` (2048): `clip` `0.2567` / `0.9702` vs `mrepr_ar_k15` `0.1154` / `0.9215`
+    - `flickr30k` (1k/5k): `clip` `0.0843` / `0.7876` vs `mrepr_ar_k15` `0.0332` / `0.6961` (top-20 `content_pmi` rerank `0.0479`, `+44.3%` rel)
+    - `coco` (5k/25k): `clip` `0.0478` / `0.8850` vs `mrepr_ar_k15` `0.0184` / `0.7976`
+  - **Step 25k Amortization Fidelity & Teacher Strength (`mrepr_ar_k15`):**
+    - `monet_heldout_160`: `fast_sub` `0.3771` (`0.9009` AUROC) ≈ `slow_uncond_pmi` `0.3719` (`0.8990`) ≈ `slow_bank_pmi` `0.3719` (`0.9013`) — fast head faithfully amortizes $G_T$ (~100% fidelity).
+    - `flickr30k_160`: `fast_sub` `0.1302` vs `slow_uncond_pmi` `0.1427` vs `slow_bank_pmi` `0.1583`.
+    - Teacher $G_T$ on `ref_bank`: `gt_ppl_cond = 37.07` vs `gt_ppl_uncond = 38.75` (`gt_nats_gain_per_tok = 0.0443`).
+    - Diagnostics: `rankme_img` `33.61` (`clip`) vs `23.89` (`mrepr_ar`); `modality_gap` `0.468` (`clip`) vs `1.002` (`mrepr_ar`).
+  - **Step 10k All-3 Comparison (`mrepr_bidir_k15` beating `mrepr_ar_k15` everywhere):**
+    - `monet_heldout` mR: `clip` `0.1318` | `mrepr_bidir` `0.0638` (rerank `0.0863`) | `mrepr_ar` `0.0584` (rerank `0.0762`)
+    - `monet_florence` mR: `clip` `0.1613` | `mrepr_bidir` `0.0770` | `mrepr_ar` `0.0629`
+    - `flickr30k` mR: `clip` `0.0548` | `mrepr_bidir` `0.0292` (rerank `0.0433`) | `mrepr_ar` `0.0268` (rerank `0.0365`)
+    - `gt_nats_gain_per_tok`: `mrepr_bidir` `0.0538` vs `mrepr_ar` `0.0364` (`+48%`); `slow_mar_t2i` AUROC `0.6233` (MONET48) / `0.4367` (Flickr48), `corr(MAR, AR) = 0.151` / `0.064`.
+  - **Compositional Minimal Pairs (`flickr30k` / `coco` @ 25k):**
+    - Fast encoders (`clip` & `mrepr_ar`): `~0.47–0.56` (BoW chance).
+    - Slow `raw_ll`: `0.823` / `0.870` (`swap_attr`), `1.000` / `0.993` (`swap_order`) — dominated by linguistic fluency prior.
+    - Slow `uncond_pmi` / `content_pmi`: `0.420`–`0.487` (`swap_attr`), `0.347`–`0.403` (`swap_order`) — PMI inversion under ungrammatical foils while $G_T$ visual gain is weak (`0.044 nats/tok`).
+- **Logs:** `/gpfs/scratch/acw749/sharing_is_caring/slurm/sic_s1_{clip-40449611,ar_k15-40449612,bidir-40453360}.log`
 - **Outputs:** `/gpfs/scratch/acw749/sharing_is_caring/stage1/`
+
+
+### S1-002 — Stage 1b: Gen-Warmup (20k) + Lazy RePR (`every=4`) + Fixed Full-Image MAR `T→I` Scale + Sharp `kl_temp=0.35` `[Running]`
+- **Decision:** `RDR-005` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-monet-vits`)
+- **Hypothesis tested:** Raising $G_T$'s teacher ceiling via compute-matched 20k pure generator warmup + 25k joint training with lazy `repr_every_n_steps=4` (45k total generator steps in the same ~2–2.5h single-GPU budget), removing the 25% image-masking handicap (`media_mask_ratio_cm=(0.0, 0.0)`), lowering `cond_drop=0.1` and `text_label_smoothing=0.01`, sharpening `kl_temp=0.35`, and fixing the `150,000×` MAR `T→I` scale bug (`.sum(dim=-1)` over `patch_dim=768` × `n_masked`) will close or overturn the Stage 1 gap to matched CLIP.
+- **Submitted SLURM Jobs (`andrena`, `12 CPUs / 64G RAM / 8 workers`, 100% `caption_original`, `B=128`, `eval_every=5000`):**
+  - `40637246` (`sic_s1b_ar`, `03:30:00`): `mrepr_ar_s1b` (`w_gen_text=1.0, w_i2t=2.0`)
+  - `40637247` (`sic_s1b_bidir`, `04:30:00`): `mrepr_bidir_s1b` (`w_gen_text=1.0, w_gen_media=1.0, w_i2t=2.0, w_t2i=0.5, w_i2i=0.1, mar_t2i_every=1`)
+- **Logs:** `/gpfs/scratch/acw749/sharing_is_caring/slurm/sic_s1b_{ar-40637246,bidir-40637247}.log`
+
+---
+
+### Planned Next-Steps Queue (Backlog Reference)
+- **`S1-003` — Clean/Mixed Caption Policy Control (`--caption-policy mixed`):** Run matched `clip` vs `mrepr_bidir_s1b` on 50/50 `caption_original` + `caption_florence-2-large` to decouple noisy web SEO alt-text from generative sample efficiency.
+- **`S1-004` — Step-Matched 45k CLIP Control:** Run `clip` for 45k steps (`5.76M` pairs) alongside our 25k compute-matched CLIP control so Stage 1b (`S1-002`) is benchmarked fairly on *both* equal-compute (25k CLIP) and equal-data/step (45k CLIP) axes.
+- **`S1-005` — Fluency-Matched Compositional Evaluation (SugarCrepe / Winoground):** Replace/supplement ungrammatical `swap_order` foils with fluency-matched minimal pairs to test true visual binding via `uncond_pmi` / `bank_pmi` without language-prior PMI inversion.
+- **`S1-006` — Large-Negative / Hybrid Amortization Ablation:** Test whether increasing $K$ (e.g., cached cross-attention KV for $K=63/127$) or comparing pure PMI vs CoCa-style hybrid PMI + InfoNCE closes any remaining gap on coarse retrieval while preserving slow generative reranking and compositional binding.
+- **`S2-001` — Stage 2 Iter-2 Continuous Latent MAR (RePR §5.4):** Freeze Stage 1 semantic image patches as continuous MAR targets (replacing noisy raw RGB pixels where `slow_mar_t2i` OOD Flickr AUROC stalled at 0.50) and test online EMA/SIGReg continuous latent prediction.
+- **`S3-001` — Stage 3 Audio/Music Transfer:** Port the winning Stage 1b/2 multimodal PMI recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding, comparing against `CLAP` and `PLAP`.
