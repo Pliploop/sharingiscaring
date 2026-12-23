@@ -56,6 +56,7 @@ def main():
     p.add_argument("--seed", type=int, default=17)
     p.add_argument("--wandb-project", type=str, default="Sharing-Is-Caring")
     p.add_argument("--wandb-entity", type=str, default="jul-guinot")
+    p.add_argument("--wandb-id", type=str, default=None, help="Existing W&B run ID to resume continuously (resume='must')")
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--resume-from", type=str, default=None, help="Path to Lightning checkpoint (.ckpt) to resume cleanly")
@@ -74,7 +75,12 @@ def main():
         ckpt_p = Path(args.resume_from).resolve()
         # Reuse the original run directory so all eval-step-*.json and checkpoints stay unified!
         run_dir = ckpt_p.parent.parent if ckpt_p.parent.name == "checkpoints" else Path(args.out_dir) / f"{args.recipe}-{sz_tag}-resume-{job_id}"
-        run_name = args.run_name or f"{run_dir.name}-r{job_id}"
+        run_name = args.run_name or run_dir.name
+        # Auto-discover original W&B ID from run_dir/wandb if not explicitly passed
+        if not args.wandb_id and (run_dir / "wandb").exists():
+            wb_runs = sorted((run_dir / "wandb").glob("run-*"))
+            if wb_runs:
+                args.wandb_id = wb_runs[0].name.rsplit("-", 1)[-1]
     else:
         run_name = args.run_name or f"{args.recipe}-{sz_tag}-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
         run_dir = Path(args.out_dir) / run_name
@@ -119,7 +125,7 @@ def main():
 
     logger = False
     if not args.no_wandb:
-        logger = WandbLogger(
+        wb_kwargs = dict(
             project=args.wandb_project,
             entity=args.wandb_entity,
             name=run_name,
@@ -127,6 +133,10 @@ def main():
             group=args.wandb_group,
             log_model=False,
         )
+        if args.wandb_id:
+            wb_kwargs["id"] = args.wandb_id
+            wb_kwargs["resume"] = "must"
+        logger = WandbLogger(**wb_kwargs)
         logger.experiment.config.update(vars(args), allow_val_change=True)
 
     use_gpu = torch.cuda.is_available()
