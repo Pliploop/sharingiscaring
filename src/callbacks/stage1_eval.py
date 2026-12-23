@@ -224,6 +224,10 @@ class Stage1EvalCallback(pl.Callback):
 
     def on_train_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
         assert isinstance(pl_module, Stage1LitModule)
+        step = int(trainer.global_step)
+        if step > 0 and (self.out_dir / f"eval-step-{step:06d}.json").exists():
+            self._last_eval_step = step
+            return
         self._maybe_eval(trainer, pl_module, force=True)
 
     def on_train_batch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule, outputs, batch, batch_idx):

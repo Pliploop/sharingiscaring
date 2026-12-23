@@ -33,6 +33,7 @@ def main():
             "mrepr_ar_clipped_k7",
             "mrepr_ar_s1b",
             "mrepr_bidir_s1b",
+            "mrepr_bidir_s1c",
         ],
     )
     p.add_argument("--model-size", type=str, default="small", choices=["tiny", "small", "base", "large"])
@@ -57,6 +58,7 @@ def main():
     p.add_argument("--wandb-entity", type=str, default="jul-guinot")
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--resume-from", type=str, default=None, help="Path to Lightning checkpoint (.ckpt) to resume cleanly")
     p.add_argument("--smoke", action="store_true")
     args = p.parse_args()
 
@@ -68,8 +70,14 @@ def main():
 
     job_id = os.environ.get("SLURM_JOB_ID", "local")
     sz_tag = {"tiny": "vitt", "small": "vits", "base": "vitb", "large": "vitl"}[args.model_size]
-    run_name = args.run_name or f"{args.recipe}-{sz_tag}-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
-    run_dir = Path(args.out_dir) / run_name
+    if args.resume_from:
+        ckpt_p = Path(args.resume_from).resolve()
+        # Reuse the original run directory so all eval-step-*.json and checkpoints stay unified!
+        run_dir = ckpt_p.parent.parent if ckpt_p.parent.name == "checkpoints" else Path(args.out_dir) / f"{args.recipe}-{sz_tag}-resume-{job_id}"
+        run_name = args.run_name or f"{run_dir.name}-r{job_id}"
+    else:
+        run_name = args.run_name or f"{args.recipe}-{sz_tag}-b{args.batch_size}-{args.max_steps // 1000}k-{job_id}"
+        run_dir = Path(args.out_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
     model = Stage1LitModule(
@@ -135,8 +143,8 @@ def main():
         enable_progress_bar=False,
         limit_val_batches=0,
     )
-    print(f"Starting Stage 1 run: {run_name} | dir={run_dir} | gpu={use_gpu}", flush=True)
-    trainer.fit(model, datamodule=dm)
+    print(f"Starting Stage 1 run: {run_name} | dir={run_dir} | gpu={use_gpu} | resume={args.resume_from}", flush=True)
+    trainer.fit(model, datamodule=dm, ckpt_path=args.resume_from)
     print(f"Finished Stage 1 run: {run_name}", flush=True)
 
 

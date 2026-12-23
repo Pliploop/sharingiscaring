@@ -48,3 +48,15 @@
 - **Rejected Alternatives:** Freezing the generator after warmup (would block beneficial shared-encoder feedback from `L_repr` back into $E_I$); keeping `repr_every=1` from step 0 (wastes 65% of early compute distilling a random LM).
 - **Revisit When:** After Stage 1b (`S1-002`) completes and is compared against both 25k (equal compute) and 45k (equal step) CLIP controls.
 - **Evidence:** `docs/LEDGER.md` `S1-001` (`40449611`, `40449612`, `40453360`).
+
+
+### RDR-006: Stage 1c — Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`I→T`) to Eliminate Amortization Lag
+- **Date / Status:** 2026-12-23 | `Active`
+- **Context:** Stage 1b (`S1-002`) and the `T/S/B/L` scaling ladder (`S1-007`) uncovered two concrete, zero-cost bottlenecks in PMI distillation:
+  1. **Amortization lag from `repr_every=4`:** While `S1` (`repr_every=1`) tracked $G_T$ at 100% fidelity (`MH160_f = 0.377` vs `MH160_s = 0.372`), `repr_every=4` left a **`6–9 pt` amortization lag** across every `S1b` and `T/S/B/L` model (`MH160_f = 0.409` vs `0.483` at 40k; `FL160_f = 0.172` vs `0.260`).
+  2. **OOD prior bias of `null_media`:** On OOD Flickr30K-160, `slow_bank_pmi` (`0.260`) strongly beat `slow_uncond_pmi` (`null_media`), mirroring `../llm-retrieval` RDR-001. Inside every $16 \times 16$ training block we *already* compute all 16 conditional scores $\log P(T_j \mid I_i)$.
+- **Decision:** Introduce `mrepr_bidir_s1c` (`pmi_prior_mode="batch_lme"`, `cond_drop=0.05`, `repr_every=1`, `mar_t2i_every=4`, `w_i2t=1.0`, `w_t2i=0.5`, `w_i2i=0.1`, `kl_temp=0.35`, `media_mask_ratio_cm=(0,0)`), computing caption $j$'s prior as exact leave-one-out $\mathrm{logmeanexp}_{i' \neq j} \log P(T_j \mid I_{i'})$ over the 15 unrelated images in its block (zero extra forward passes, no $\log G$ positive ceiling, 95% image-conditioned $G_T$ steps).
+- **Rationale:** Observed (`S1-002`, `S1-007`): closing the `6–9 pt` amortization lag and training with on-distribution `bank_prior_pmi` directly attacks the exact two bottlenecks between `fast_sub` and `slow_bank_pmi` without adding any extra inference or generator compute.
+- **Rejected Alternatives:** Including diagonal `i' = j` in `lme` (caps positive PMI at $\log 16 = 2.77$ nats); setting `cond_drop = 0.0` (would invalidate `uncond_pmi`/`content_pmi` eval diagnostics); keeping `repr_every=4` (too few repr steps over 25k).
+- **Revisit When:** After Stage 1c (`ViT-S` & `ViT-B`) completes 25k steps alongside the resumed `T/S/B/L` 25k curves, before moving to JEM categorical patch heads (`S2-002`) / Iter-2 latent MAR (`S2-001`).
+- **Evidence:** `docs/LEDGER.md` `S1-002`, `S1-007`; `src/models/mrepr.py` (`pmi_prior_mode="batch_lme"`).

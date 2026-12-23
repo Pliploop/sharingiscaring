@@ -441,6 +441,7 @@ class MRePRConfig:
     cond_drop: float = 0.2
     k_neg: int = 3
     pmi_norm: str = "sum"  # "sum", "mean", "sqrt"
+    pmi_prior_mode: str = "uncond"  # "uncond" (null_media) or "batch_lme" (leave-one-out in-batch log-mean-exp)
     repr_loss_type: str = "mse"  # "mse", "clipped_mse", "sym_kl", "sym_kl_ppmi", "vocab_pmi"
     pmi_floor: float = -2.5  # negative-tail clamp for clipped_mse / sym_kl_ppmi
     kl_temp: float = 1.0  # temperature for soft-target KL-PMI posterior q_phi
@@ -698,6 +699,7 @@ class MultimodalRePR(nn.Module):
         text_ids: torch.Tensor,
         text_mask: torch.Tensor,
         pair_text_idx: torch.Tensor,
+        block_g: int = 0,
     ) -> torch.Tensor:
         """Estimate I->T PMI for each item i against candidate texts pair_text_idx[i] (shape (B, C))."""
         B, C = pair_text_idx.shape
@@ -705,10 +707,6 @@ class MultimodalRePR(nn.Module):
         device = text_ids.device
 
         if self.cfg.text_mode == "ar":
-            # Unconditional log p(T | empty) computed ONCE for all N_t captions
-            lp_uncond_all = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None).sum(dim=1)  # (N_t,)
-            lp_uncond = lp_uncond_all[pair_text_idx]  # (B, C)
-
             flat_t_idx = pair_text_idx.reshape(-1)
             flat_m_idx = torch.arange(B, device=device).repeat_interleave(C)
             chunk = max(1, self.cfg.pmi_eval_chunk)
@@ -724,7 +722,22 @@ class MultimodalRePR(nn.Module):
                     ).sum(dim=1)
                 )
             lp_cond = torch.cat(lp_chunks, dim=0).reshape(B, C)
-            raw_pmi = lp_cond - lp_uncond
+
+            if self.cfg.pmi_prior_mode == "batch_lme" and block_g >= 2:
+                # Zero-extra-FLOP leave-one-out in-batch bank prior (llm-retrieval RDR-001):
+                # Inside each G x G block (rows=images, cols=texts), caption j's prior is
+                # logmeanexp_{i != j} log P(T_j | I_i) over the G-1 unrelated images (no log(G) ceiling!).
+                G = block_g
+                blk = lp_cond.double().reshape(B // G, G, G)
+                eye = torch.eye(G, dtype=torch.bool, device=device)[None, :, :]
+                masked_blk = blk.masked_fill(eye, -float("inf"))
+                prior_col = torch.logsumexp(masked_blk, dim=1) - math.log(G - 1)  # (B//G, G)
+                raw_pmi = (blk - prior_col[:, None, :]).reshape(B, C).to(lp_cond.dtype)
+            else:
+                # Unconditional log p(T | empty) computed ONCE for all N_t captions
+                lp_uncond_all = self.text_gen.ar_log_probs(text_ids, text_mask, media_mem=None).sum(dim=1)  # (N_t,)
+                lp_uncond = lp_uncond_all[pair_text_idx]  # (B, C)
+                raw_pmi = lp_cond - lp_uncond
             return self._normalize_pmi(raw_pmi, text_mask.sum(dim=1)[pair_text_idx])
 
         # MDLM mode: unbiased permutation-average estimator across stratified mask ratios
@@ -964,7 +977,7 @@ class MultimodalRePR(nn.Module):
             loss_i2t = patches.new_zeros(())
             if cfg.w_i2t > 0:
                 pmi_i2t = self._estimate_i2t_pmi_pairs(
-                    media_toks_ord, media_valid_ord, text_ids, text_mask, pair_idx
+                    media_toks_ord, media_valid_ord, text_ids, text_mask, pair_idx, block_g=block_g
                 )
                 loss_i2t = self._cm_repr_loss(pred_cm, pmi_i2t, block_g)
                 if block_g >= 2:

@@ -225,6 +225,29 @@ def make_stage1_recipe(
             w_t2i=0.5,
             w_i2i=0.1,
         )
+    # Stage 1c recipe (RDR-006): zero-extra-FLOP leave-one-out in-batch bank_prior_pmi (batch_lme),
+    # cond_drop=0.05 (95% conditioned G_T while keeping eval uncond_pmi valid), and repr_every=1 (no amortization lag!).
+    if recipe == "mrepr_bidir_s1c":
+        shared_s1c = {
+            **shared_s1b,
+            "cond_drop": 0.05,
+        }
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=8,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
