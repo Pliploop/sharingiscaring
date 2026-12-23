@@ -193,18 +193,17 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **Future Idea Logged (`S2-002`, not changing course now):** JEM (`arXiv:2610.10013`) categorical patch heads ($K=4096$ with marginal/conditional entropy InfoMax) as an online, zero-MC, exact-nat semantic target for `T→I` / `T→Audio` PMI (replacing raw-pixel MAR without needing a frozen tokenizer or 2-stage Iter-2 freeze).
 
 
-### S1-007b — Resumed `T / S / B / L` Scaling Ladder to Full 25k Steps `[Running]`
-- **Commit:** `5931e7e` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl`)
-- **Resumed from `checkpoints/last.ckpt` into original run dirs (skipping duplicate eval on resume):**
-  - `41219160` (`andrena`, `3h`): `clip` `base` (`20k → 25k`, `40693696`)
-  - `41219161` (`andrena`, `8h`): `clip` `large` (`15k → 25k`, `40693697`)
-  - `41219162` (`andrena`, `7h`): `mrepr_bidir_s1b` `tiny` (`10k → 25k`, `40693698`)
-  - `41219163` (`andrena`, `16h`): `mrepr_bidir_s1b` `base` (`10k → 25k`, `40693700`)
-  - `41219164` (`sae` `80G|141G`, `32h`): `mrepr_bidir_s1b` `large` (`10k → 25k`, `40693701`)
+### S1-007b — Resumed `T / S / B / L` Scaling Ladder to Full 25k Steps (Continuous W&B IDs) `[Running]`
+- **Commit:** `133b0fa` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl`)
+- **Note:** Deleted 4 broken-ID trailing W&B runs (`9m28btyb`, `u7blyh18`, `bmhyn902`, `0l3obt4f` from `41219160`–`41219163`; `41219164` failed on `--grad_checkpointing` typo) and re-resumed cleanly from exact pre-timeout checkpoints onto the exact original W&B IDs with `resume="must"`:
+  - `41283155` (`andrena`, `3h`, W&B `iz97jhb4`): `clip` `base` (`20k → 25k`)
+  - `41283156` (`andrena`, `8h`, W&B `bp3fjkgv`): `clip` `large` (`15k → 25k`)
+  - `41283157` (`andrena`, `5h`, W&B `0ldh0itr`): `mrepr_bidir_s1b` `tiny` (`10k → 25k`)
+  - `41283158` (`andrena`, `14h`, W&B `wwl0w48f`): `mrepr_bidir_s1b` `base` (`10k → 25k`)
+  - `41283159` (`sae` `80G|141G`, `32h`, W&B `ubv6iqnn`): `mrepr_bidir_s1b` `large` (`10k → 25k`)
 
-### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Running]`
+### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Preliminary — S Complete, B Running @ 10k]`
 - **Commit:** `5931e7e` | **Decision:** `RDR-006` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1c-batchlme`)
-- **Purpose:** Eliminate both the `6–9 pt` amortization lag (`repr_every=1` for `I→T`, `mar_t2i_every=4` for `T→I`) and OOD `null_media` prior bias (leave-one-out `logmeanexp_{i'≠j} log P(T_j | I_{i'})` inside each `16×16` block at zero extra FLOPs, `cond_drop=0.05`, `kl_temp=0.35`, `media_mask_ratio_cm=(0,0)`, 25k steps, `gen_warmup=0`).
-- **Submitted SLURM Jobs (`andrena`, 12 CPUs / 64G / 8 workers, 100% `caption_original`, `B=128`, `eval_every=5000`):**
-  - `41219165` (`sic_s1c_S`, `6h`): `mrepr_bidir_s1c` `small` (compiled)
-  - `41219166` (`sic_s1c_B`, `24h`): `mrepr_bidir_s1c` `base` (`grad_checkpointing=True`)
+- **Observed Results:**
+  - `41219165` (`COMPLETED 25k`, `4h11m`, `sbg11`, W&B `co1yschw`): `mrepr_bidir_s1c` `small` — MONET **`0.1106`** (vs `s1b-S` `0.0881`, **`+25.5%`**; RR `0.1389`), Flickr **`0.0498`** (new MRePR-S record; RR `0.0654`), COCO `0.0224`, `MH160 f/s = 0.384/0.394` (lag eliminated!), `gt_gain = 0.0557`, `PPL = 36.5`.
+  - `41219166` (`RUNNING @ 10k`, `sbg16`, W&B `uuvodm4a`): `mrepr_bidir_s1c` `base` — MONET **`0.0893`** (vs `s1b-B @ 10k` `0.0611`, **`+46.2%`!**; RR **`0.1178`**, `68.7%` of `CLIP-B @ 10k`!), Flickr `0.0378` (RR `0.0502`), COCO `0.0179` (`+35.6%`), `MH160 f/s = 0.371/0.355` (zero amortization lag!).
