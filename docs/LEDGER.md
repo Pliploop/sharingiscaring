@@ -191,3 +191,20 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - Generator scaling (`T→S→B→L` @ 10k): `gt_ppl_cond` **`77.7 → 53.0 → 42.0 → 38.5`**, `slow_mar_auroc` **`0.592 → 0.607 → 0.635 → 0.662`**, `slow_MH160` **`0.246 → 0.339 → 0.388 → 0.402`**, `slow_FL160_bank` **`0.112 → 0.151 → 0.189 → 0.195`**.
   - **Caveat:** `repr_every=4` left a `5.1–8.7 pt` amortization lag (`MH160_f` vs `MH160_s`) across all 4 sizes at step 10k.
 - **Future Idea Logged (`S2-002`, not changing course now):** JEM (`arXiv:2610.10013`) categorical patch heads ($K=4096$ with marginal/conditional entropy InfoMax) as an online, zero-MC, exact-nat semantic target for `T→I` / `T→Audio` PMI (replacing raw-pixel MAR without needing a frozen tokenizer or 2-stage Iter-2 freeze).
+
+
+### S1-007b — Resumed `T / S / B / L` Scaling Ladder to Full 25k Steps `[Running]`
+- **Commit:** `5931e7e` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl`)
+- **Resumed from `checkpoints/last.ckpt` into original run dirs (skipping duplicate eval on resume):**
+  - `41219160` (`andrena`, `3h`): `clip` `base` (`20k → 25k`, `40693696`)
+  - `41219161` (`andrena`, `8h`): `clip` `large` (`15k → 25k`, `40693697`)
+  - `41219162` (`andrena`, `7h`): `mrepr_bidir_s1b` `tiny` (`10k → 25k`, `40693698`)
+  - `41219163` (`andrena`, `16h`): `mrepr_bidir_s1b` `base` (`10k → 25k`, `40693700`)
+  - `41219164` (`sae` `80G|141G`, `32h`): `mrepr_bidir_s1b` `large` (`10k → 25k`, `40693701`)
+
+### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Running]`
+- **Commit:** `5931e7e` | **Decision:** `RDR-006` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1c-batchlme`)
+- **Purpose:** Eliminate both the `6–9 pt` amortization lag (`repr_every=1` for `I→T`, `mar_t2i_every=4` for `T→I`) and OOD `null_media` prior bias (leave-one-out `logmeanexp_{i'≠j} log P(T_j | I_{i'})` inside each `16×16` block at zero extra FLOPs, `cond_drop=0.05`, `kl_temp=0.35`, `media_mask_ratio_cm=(0,0)`, 25k steps, `gen_warmup=0`).
+- **Submitted SLURM Jobs (`andrena`, 12 CPUs / 64G / 8 workers, 100% `caption_original`, `B=128`, `eval_every=5000`):**
+  - `41219165` (`sic_s1c_S`, `6h`): `mrepr_bidir_s1c` `small` (compiled)
+  - `41219166` (`sic_s1c_B`, `24h`): `mrepr_bidir_s1c` `base` (`grad_checkpointing=True`)

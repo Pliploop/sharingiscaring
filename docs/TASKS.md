@@ -10,7 +10,11 @@
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-*(None — all Stage 1, 1b, and T/S/B/L jobs finished or timed out cleanly with `last.ckpt` saved.)*
+- **S1-007b Resumed `T / S / B / L` Scaling Ladder to 25k (`last.ckpt` -> `25k`, W&B `stage1-scaling-tsbl`):** complete the full 25k model-size scaling curves for `CLIP` vs `mrepr_bidir_s1b`.
+  - `clip-B` (`20k→25k`): `41219160` (`andrena`), `clip-L` (`15k→25k`): `41219161` (`andrena`).
+  - `mr-T` (`10k→25k`): `41219162`, `mr-B` (`10k→25k`): `41219163` (`andrena`), `mr-L` (`10k→25k`): `41219164` (`sae` `80G|141G`).
+- **S1-008 Stage 1c (`mrepr_bidir_s1c`, `RDR-006`, 25k, W&B `stage1c-batchlme`):** test zero-extra-FLOP leave-one-out `batch_lme` PMI prior (`cond_drop=0.05`) + `repr_every=1` (`mar_t2i_every=4`) to close the `6–9 pt` amortization lag and OOD `null_media` prior gap.
+  - `mrepr_bidir_s1c-S`: `41219165` (`andrena`, `6h`); `mrepr_bidir_s1c-B`: `41219166` (`andrena`, `24h`).
 
 ## Agent Done (Needs Review)
 - **S1-007 Model-Size Scaling Ladder (`T / S / B / L`, 8/8 runs reached ≥10k; zero OOMs):** matched step-10k comparison shows **monotonic gap closure with scale** (`MONET` fast `MR/CLIP`: `0.318 (T) → 0.337 (S) → 0.357 (B) → 0.405 (L)`; reranked `0.461 → 0.586`; `B→L` `+26.8%` MRePR vs `+11.6%` CLIP on MONET and `+25.0%` vs `-2.6%` on COCO). Timed-out runs (`clip-B@20k`, `clip-L@15k`, `mr-T/B/L@10k`) all saved `last.ckpt` for optional resume.
