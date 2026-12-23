@@ -10,17 +10,12 @@
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-- **S1-001 Stage 1 MONET 25k Shootout (`mrepr_bidir_ar_mar_k15` finishing):**
-  - `mrepr_bidir_ar_mar_k15` — SLURM `40453360` (`andrena`, `sbg13`, past step 12.5k/25k, ~2h left; W&B `vmyd6qxd`).
-- **S1-002 Stage 1b MONET 45k Fix Bundle (`RDR-005`: 20k gen warmup + 25k lazy RePR `every=4`, exact full-image MAR `T→I` sum scale, `kl_temp=0.35`, 0% image masking, `cond_drop=0.1`):**
-  - `mrepr_ar_s1b` — SLURM `40637246` (`andrena`, `sbg20`, running).
-  - `mrepr_bidir_s1b` — SLURM `40637247` (`andrena`, `sbg11`, running).
-- **S1-007 Model-Size Scaling Ladder (`T / S / B / L`, 25k steps, `gen_warmup=0`, W&B group `stage1-scaling-tsbl`):** measure parameter scaling exponent $\alpha_N$ of matched `CLIP` vs fixed `mrepr_bidir_s1b` (`repr_every=4`, `mar_t2i_every=1`) on identical 100% `caption_original` MONET data.
-  - `clip` — `T`: `40693695`, `S`: `40449611` (done), `B`: `40693696`, `L`: `40693697` (`andrena`).
-  - `mrepr_bidir_s1b` — `T`: `40693698`, `S`: `40693699`, `B`: `40693700` (`andrena`), `L`: `40693701` (`sae` 80G/141G).
+*(None — all Stage 1, 1b, and T/S/B/L jobs finished or timed out cleanly with `last.ckpt` saved.)*
 
 ## Agent Done (Needs Review)
-- **S1-001 Completed 25k Runs (`clip` `40449611` & `mrepr_ar_symkl_k15` `40449612`) + Diagnostic Post-Mortem:** matched CLIP (`0.2140` MONET mR) beats `mrepr_ar_k15` (`0.0936`, reranked `0.1215`); diagnostics prove ~100% amortization fidelity (`0.377` vs `0.372`) with weak scratch $G_T$ (`0.044 nats/tok`) as bottleneck, and uncover `150,000×` MAR `T→I` scale bug (`RDR-005`).
+- **S1-007 Model-Size Scaling Ladder (`T / S / B / L`, 8/8 runs reached ≥10k; zero OOMs):** matched step-10k comparison shows **monotonic gap closure with scale** (`MONET` fast `MR/CLIP`: `0.318 (T) → 0.337 (S) → 0.357 (B) → 0.405 (L)`; reranked `0.461 → 0.586`; `B→L` `+26.8%` MRePR vs `+11.6%` CLIP on MONET and `+25.0%` vs `-2.6%` on COCO). Timed-out runs (`clip-B@20k`, `clip-L@15k`, `mr-T/B/L@10k`) all saved `last.ckpt` for optional resume.
+- **S1-002 Stage 1b Gen-Warmup + Fixed `T→I` Scale (`40637246`, `40637247`, reached 40k/45k):** `mrepr_bidir_s1b` hit all-time MRePR bests (`MONET 0.1111 / RR 0.1585`, `Flickr 0.0485 / RR 0.0694` = `82.3%` of 25k CLIP, `slow_FL160_bank 0.260`, `SwapAttr 0.580/0.517`, `mar_pos/neg = +4.31/-1.73`). Exposed a `6–9 pt` amortization lag from `repr_every=4` and a large OOD advantage of `bank_prior_pmi` over `null_media`.
+- **S1-001 Stage 1 MONET 25k Shootout (3/3 Complete: `40449611`, `40449612`, `40453360`):** `mrepr_bidir` (`0.1009` / Flickr `0.0432`) beat `mrepr_ar` (`0.0936` / `0.0332`) across every gallery even before the `T→I` fix; matched `clip` finished at `0.2140` / `0.0843`.
 - **4-Tab Research Workspace (`docs/workspace/index.html` + `build.py`) & Decision Log (`RDR-001`–`RDR-005`):** synced Slides, Living Paper (with collapsible "What Didn't Work & Why"), Technical Report, and Kanban board.
 - **Stage 1 Pipeline & Speedup Pass (`2ea4caf`, `7d845f9`):** FlashAttention SDPA $G_T$, static `.compile()` (`1.53×–2.71×`), `eager_eval()`, vectorized GPU `fast_auroc` (`427s -> 87s` eval), 100% `caption_original` multi-process stream (`3.16×`).
 - **Stage 0 / 0b / 0c Synthetic Sanity Checks (`40435515`, `40437567`, `40439110`):** verified `SymKL_PPMI_cos` at $K=15$ (`RDR-003`), beat CLIP on synthetic fast & reranked retrieval, and confirmed `100.0%` slow $G_T$ swap binding.
