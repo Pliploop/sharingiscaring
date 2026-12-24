@@ -205,8 +205,11 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - **Key falsification vs step-10k preview:** At 25k, `CLIP-L` did *not* saturate (`0.2691 → 0.3183`, `+18.3%` `B→L`), while `s1b`'s `repr_every=4` amortization lag grew with size (`MH160` `bank − fast`: `6.1 pts` on `S`, `9.1 pts` on `B`, `10.8 pts` on `L`: `0.5365` slow bank vs `0.4281` fast!).
   - **Slow teacher scaling (`T → S → B → L` @ 25k):** `gt_ppl_cond` **`57.4 → 37.3 → 27.5 → 26.0`**, `gt_nats_gain` `0.0505 → 0.0572 → 0.0660 → 0.0716`, `MH160 slow_bank` **`0.347 (uncond) → 0.451 → 0.509 → 0.537`**, `FL160 slow_bank` **`0.138 → 0.208 → 0.241 → 0.268`**, `corr(MAR, AR)` `0.121 → 0.170 → 0.214`.
 
-### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Preliminary — 2/2 Complete @ 25k]`
+### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Preliminary — S/B Complete, T/L Running]`
 - **Commit:** `5931e7e` | **Decision:** `RDR-006` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1c-batchlme`)
+- **Queued to complete the full `T / S / B / L` `Stage 1c` scaling ladder:**
+  - `41481667` (`andrena`, `6h`, `sic_s1c_T`): `mrepr_bidir_s1c` `tiny` (25k, `lr=3e-4`, compiled)
+  - `41481668` (`sae` `80G|141G`, `48h`, `sic_s1c_L`): `mrepr_bidir_s1c` `large` (25k, `lr=2e-4`, `grad_checkpointing=True`)
 - **Observed 25k Results (`s1c-B` beats 2.6× larger `s1b-L` on every gallery!):**
   - `41219165` (`COMPLETED 25k`, `4h11m`, `sbg11`, W&B `co1yschw`): `mrepr_bidir_s1c` `small` — MONET **`0.1106`** (`+25.5%` vs `s1b-S`, RR `0.1389`), Flickr **`0.0498`** (RR `0.0654`), COCO `0.0224`, `MF 0.1300`, `MH160 fast/uncond/bank = 0.384/0.394/0.406`, `MAR AUROC 0.657`, `SwapAttr 0.550/0.477`.
   - `41219166` (`COMPLETED 25k`, `15h18m`, `sbg16`, W&B `uuvodm4a`): `mrepr_bidir_s1c` `base` — MONET **`0.1458`** (`+41.1%` vs `s1b-B`, **`+16.0%` over `s1b-L`!**; RR **`0.1816`**, `67.5%` of `CLIP-B`), Flickr **`0.0631`** (`+20.9%` vs `s1b-B`; RR **`0.0831`**, **`80.5%` of `CLIP-B`!**), COCO **`0.0298`** (`+37.3%` vs `s1b-B`), `MF 0.1579`, `MH160 fast/uncond/bank = 0.440/0.455/0.471` (lag cut from `9.1 → 3.1 pts`), `MAR AUROC` **`0.7003`** (MONET48, `+8.4 pts` vs `s1b-B`, still `0.507` OOD Flickr48), `SwapAttr` **`0.553` fast / `0.530` slow** (beats `CLIP-B` `0.480` and `CLIP-L` `0.497`!).

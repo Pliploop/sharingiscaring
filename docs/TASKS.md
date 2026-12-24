@@ -10,7 +10,8 @@
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-*(None — all 14 Stage 1 / 1b / 1c / scaling runs completed cleanly with continuous W&B curves.)*
+- **S1-008b Completing the `T / S / B / L` `Stage 1c` (`batch_lme` + `repr_every=1`) Scaling Ladder (W&B `stage1c-batchlme`):** measure true lag-free parameter scaling exponent of our best recipe across all 4 sizes vs `CLIP` `T / S / B / L`.
+  - `mrepr_bidir_s1c-T`: `41481667` (`andrena`, `6h`); `mrepr_bidir_s1c-L`: `41481668` (`sae` `80G|141G`, `48h`).
 
 ## Agent Done (Needs Review)
 - **S1-008 Stage 1c (`mrepr_bidir_s1c` `S` `co1yschw` & `B` `uuvodm4a`, BOTH COMPLETED 25k):** `batch_lme` + `repr_every=1` gave massive gains (`s1c-B` hits `MONET 0.1458 / RR 0.1816`, `Flickr 0.0631 / RR 0.0831` = `80.5%` of `CLIP-B`, `MAR AUROC 0.700`, `SwapAttr 0.553/0.530` beating `CLIP-B/L`), **outscoring 2.6× larger `s1b-L` on every gallery** while closing the gap to CLIP from `S → B` across all 3 benchmarks.
