@@ -10,14 +10,11 @@
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-- **S1-007b Resumed `T / S / B / L` Scaling Ladder to 25k (Continuous W&B IDs, `stage1-scaling-tsbl`):** complete the full 25k curves on the original W&B IDs (`resume="must"`).
-  - `clip-B` (`iz97jhb4`, `20k→25k`): `41283155`; `clip-L` (`bp3fjkgv`, `15k→25k`): `41283156` (`andrena`).
-  - `mr-T` (`0ldh0itr`, `10k→25k`): `41283157`; `mr-B` (`wwl0w48f`, `10k→25k`): `41283158` (`andrena`); `mr-L` (`ubv6iqnn`, `10k→25k`): `41283159` (`sae` `80G|141G`).
-- **S1-008 Stage 1c (`mrepr_bidir_s1c`, `RDR-006`, 25k, W&B `stage1c-batchlme`):** leave-one-out `batch_lme` prior (`cond_drop=0.05`) + `repr_every=1`.
-  - `mrepr_bidir_s1c-B` (`uuvodm4a`): `41219166` (`andrena`, `sbg16`, running past 10k: MONET `0.0893` = `+46.2%` vs `s1b-B`, zero amortization lag!).
+*(None — all 14 Stage 1 / 1b / 1c / scaling runs completed cleanly with continuous W&B curves.)*
 
 ## Agent Done (Needs Review)
-- **S1-008 Stage 1c Small (`mrepr_bidir_s1c-S`, `41219165`, W&B `co1yschw`, COMPLETED 25k):** `batch_lme` + `repr_every=1` eliminated amortization lag (`MH160 f/s = 0.384/0.394`) and jumped `+25.5%` over `s1b-S` (`MONET 0.1106 / RR 0.1389`, `Flickr 0.0498 / RR 0.0654`, `COCO 0.0224`).
+- **S1-008 Stage 1c (`mrepr_bidir_s1c` `S` `co1yschw` & `B` `uuvodm4a`, BOTH COMPLETED 25k):** `batch_lme` + `repr_every=1` gave massive gains (`s1c-B` hits `MONET 0.1458 / RR 0.1816`, `Flickr 0.0631 / RR 0.0831` = `80.5%` of `CLIP-B`, `MAR AUROC 0.700`, `SwapAttr 0.553/0.530` beating `CLIP-B/L`), **outscoring 2.6× larger `s1b-L` on every gallery** while closing the gap to CLIP from `S → B` across all 3 benchmarks.
+- **S1-007b Complete 25k `T / S / B / L` Scaling Ladder (8/8 COMPLETED 25k, continuous W&B IDs):** `CLIP` scales cleanly without saturating (`0.153 → 0.214 → 0.269 → 0.318`); `s1b`'s fast ratio stayed flat (`~0.38–0.41`) because `repr_every=4` lag grew with model size (`6.1 → 9.1 → 10.8 pts` on `MH160`), even while slow `bank_pmi` scaled strongly (`0.347 → 0.451 → 0.509 → 0.537` MONET160; `0.138 → 0.208 → 0.241 → 0.268` Flickr160).
 - **S1-007 Model-Size Scaling Ladder (`T / S / B / L`, 8/8 runs reached ≥10k; zero OOMs):** matched step-10k comparison shows **monotonic gap closure with scale** (`MONET` fast `MR/CLIP`: `0.318 (T) → 0.337 (S) → 0.357 (B) → 0.405 (L)`; reranked `0.461 → 0.586`; `B→L` `+26.8%` MRePR vs `+11.6%` CLIP on MONET and `+25.0%` vs `-2.6%` on COCO). Timed-out runs (`clip-B@20k`, `clip-L@15k`, `mr-T/B/L@10k`) all saved `last.ckpt` for optional resume.
 - **S1-002 Stage 1b Gen-Warmup + Fixed `T→I` Scale (`40637246`, `40637247`, reached 40k/45k):** `mrepr_bidir_s1b` hit all-time MRePR bests (`MONET 0.1111 / RR 0.1585`, `Flickr 0.0485 / RR 0.0694` = `82.3%` of 25k CLIP, `slow_FL160_bank 0.260`, `SwapAttr 0.580/0.517`, `mar_pos/neg = +4.31/-1.73`). Exposed a `6–9 pt` amortization lag from `repr_every=4` and a large OOD advantage of `bank_prior_pmi` over `null_media`.
 - **S1-001 Stage 1 MONET 25k Shootout (3/3 Complete: `40449611`, `40449612`, `40453360`):** `mrepr_bidir` (`0.1009` / Flickr `0.0432`) beat `mrepr_ar` (`0.0936` / `0.0332`) across every gallery even before the `T→I` fix; matched `clip` finished at `0.2140` / `0.0843`.

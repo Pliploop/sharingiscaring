@@ -193,17 +193,22 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **Future Idea Logged (`S2-002`, not changing course now):** JEM (`arXiv:2610.10013`) categorical patch heads ($K=4096$ with marginal/conditional entropy InfoMax) as an online, zero-MC, exact-nat semantic target for `T→I` / `T→Audio` PMI (replacing raw-pixel MAR without needing a frozen tokenizer or 2-stage Iter-2 freeze).
 
 
-### S1-007b — Resumed `T / S / B / L` Scaling Ladder to Full 25k Steps (Continuous W&B IDs) `[Running]`
-- **Commit:** `133b0fa` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl`)
-- **Note:** Deleted 4 broken-ID trailing W&B runs (`9m28btyb`, `u7blyh18`, `bmhyn902`, `0l3obt4f` from `41219160`–`41219163`; `41219164` failed on `--grad_checkpointing` typo) and re-resumed cleanly from exact pre-timeout checkpoints onto the exact original W&B IDs with `resume="must"`:
-  - `41283155` (`andrena`, `3h`, W&B `iz97jhb4`): `clip` `base` (`20k → 25k`)
-  - `41283156` (`andrena`, `8h`, W&B `bp3fjkgv`): `clip` `large` (`15k → 25k`)
-  - `41283157` (`andrena`, `5h`, W&B `0ldh0itr`): `mrepr_bidir_s1b` `tiny` (`10k → 25k`)
-  - `41283158` (`andrena`, `14h`, W&B `wwl0w48f`): `mrepr_bidir_s1b` `base` (`10k → 25k`)
-  - `41283159` (`sae` `80G|141G`, `32h`, W&B `ubv6iqnn`): `mrepr_bidir_s1b` `large` (`10k → 25k`)
+### S1-007b — Complete 25k `T / S / B / L` Model-Size Scaling Ladder (Continuous W&B IDs) `[Preliminary — 8/8 Complete @ 25k]`
+- **Commit:** `133b0fa` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1-scaling-tsbl` + `clip-vits` `h784njte`)
+- **All 5 resumed runs completed cleanly (`ExitCode 0:0`) with continuous W&B curves to step 25,000:**
+  - `clip`: `T` `jqeffe9e` (`0.1528`), `S` `h784njte` (`0.2140`), `B` `iz97jhb4` (`41283155`, `0.2691`), `L` `bp3fjkgv` (`41283156`, `0.3183`)
+  - `mrepr_bidir_s1b` (`repr_every=4`, `null_media` prior): `T` `0ldh0itr` (`41283157`, `0.0553`), `S` `bhzr4fs9` (`0.0881`), `B` `wwl0w48f` (`41283158`, `0.1033`), `L` `ubv6iqnn` (`41283159`, `0.1257`)
+- **Observed 25k Scaling (`MRePR-s1b` / `CLIP` ratios):**
+  - **MONET (`orig100`, 2048):** Fast `T` `0.362` → `S` `0.412` → `B` `0.384` → `L` `0.395`; Reranked `0.495 → 0.579 → 0.588 → 0.569`.
+  - **Flickr30K (1k/5k):** Fast `0.448 → 0.536 → 0.505 → 0.461`; Reranked `0.623 → 0.765 → 0.756 → 0.653`.
+  - **COCO (5k/25k):** Fast `0.375 → 0.404 → 0.349 → 0.390`.
+  - **Key falsification vs step-10k preview:** At 25k, `CLIP-L` did *not* saturate (`0.2691 → 0.3183`, `+18.3%` `B→L`), while `s1b`'s `repr_every=4` amortization lag grew with size (`MH160` `bank − fast`: `6.1 pts` on `S`, `9.1 pts` on `B`, `10.8 pts` on `L`: `0.5365` slow bank vs `0.4281` fast!).
+  - **Slow teacher scaling (`T → S → B → L` @ 25k):** `gt_ppl_cond` **`57.4 → 37.3 → 27.5 → 26.0`**, `gt_nats_gain` `0.0505 → 0.0572 → 0.0660 → 0.0716`, `MH160 slow_bank` **`0.347 (uncond) → 0.451 → 0.509 → 0.537`**, `FL160 slow_bank` **`0.138 → 0.208 → 0.241 → 0.268`**, `corr(MAR, AR)` `0.121 → 0.170 → 0.214`.
 
-### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Preliminary — S Complete, B Running @ 10k]`
+### S1-008 — Stage 1c: Leave-One-Out In-Batch `batch_lme` PMI Prior + `repr_every=1` (`RDR-006`) `[Preliminary — 2/2 Complete @ 25k]`
 - **Commit:** `5931e7e` | **Decision:** `RDR-006` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage1c-batchlme`)
-- **Observed Results:**
-  - `41219165` (`COMPLETED 25k`, `4h11m`, `sbg11`, W&B `co1yschw`): `mrepr_bidir_s1c` `small` — MONET **`0.1106`** (vs `s1b-S` `0.0881`, **`+25.5%`**; RR `0.1389`), Flickr **`0.0498`** (new MRePR-S record; RR `0.0654`), COCO `0.0224`, `MH160 f/s = 0.384/0.394` (lag eliminated!), `gt_gain = 0.0557`, `PPL = 36.5`.
-  - `41219166` (`RUNNING @ 10k`, `sbg16`, W&B `uuvodm4a`): `mrepr_bidir_s1c` `base` — MONET **`0.0893`** (vs `s1b-B @ 10k` `0.0611`, **`+46.2%`!**; RR **`0.1178`**, `68.7%` of `CLIP-B @ 10k`!), Flickr `0.0378` (RR `0.0502`), COCO `0.0179` (`+35.6%`), `MH160 f/s = 0.371/0.355` (zero amortization lag!).
+- **Observed 25k Results (`s1c-B` beats 2.6× larger `s1b-L` on every gallery!):**
+  - `41219165` (`COMPLETED 25k`, `4h11m`, `sbg11`, W&B `co1yschw`): `mrepr_bidir_s1c` `small` — MONET **`0.1106`** (`+25.5%` vs `s1b-S`, RR `0.1389`), Flickr **`0.0498`** (RR `0.0654`), COCO `0.0224`, `MF 0.1300`, `MH160 fast/uncond/bank = 0.384/0.394/0.406`, `MAR AUROC 0.657`, `SwapAttr 0.550/0.477`.
+  - `41219166` (`COMPLETED 25k`, `15h18m`, `sbg16`, W&B `uuvodm4a`): `mrepr_bidir_s1c` `base` — MONET **`0.1458`** (`+41.1%` vs `s1b-B`, **`+16.0%` over `s1b-L`!**; RR **`0.1816`**, `67.5%` of `CLIP-B`), Flickr **`0.0631`** (`+20.9%` vs `s1b-B`; RR **`0.0831`**, **`80.5%` of `CLIP-B`!**), COCO **`0.0298`** (`+37.3%` vs `s1b-B`), `MF 0.1579`, `MH160 fast/uncond/bank = 0.440/0.455/0.471` (lag cut from `9.1 → 3.1 pts`), `MAR AUROC` **`0.7003`** (MONET48, `+8.4 pts` vs `s1b-B`, still `0.507` OOD Flickr48), `SwapAttr` **`0.553` fast / `0.530` slow** (beats `CLIP-B` `0.480` and `CLIP-L` `0.497`!).
+  - **`s1c` ratio vs `CLIP` improves monotonically `S → B` on every gallery:** MONET `0.517 → 0.542` (RR `0.649 → 0.675`), Flickr `0.591 → 0.611` (RR `0.775 → 0.805`), COCO `0.468 → 0.481`.
+  - **Trade-off observed:** `s1c-B`'s `slow_bank_pmi` on `MH160` (`0.4708`) is slightly below `s1b-B`'s (`0.5094`), likely because `2×` higher effective `repr` weight (`w_i2t=1.0` every step vs `0.5` avg) pulls shared $E_I$ harder toward global pooled retrieval vs token-level captioning.
