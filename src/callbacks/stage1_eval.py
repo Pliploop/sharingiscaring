@@ -494,11 +494,32 @@ class Stage1EvalCallback(pl.Callback):
         empty_c = ~cmask_all.any(dim=1)
         cmask_all[empty_c] = tmask_all[empty_c]
 
+        use_let_txt = pl_module.mcfg.text_head_type == "let"
+        zt_all = None
+        if use_let_txt:
+            zt_chunks = []
+            for j in range(0, len(texts), 128):
+                ti, tm = tids_all[j : j + 128].to(pl_module.device), tmask_all[j : j + 128].to(pl_module.device)
+                zt = pl_module.extract_text_targets(ti, tm)
+                assert zt is not None
+                zt_chunks.append(zt.cpu())
+            zt_all = torch.cat(zt_chunks, dim=0)
+
         lp_u_toks = []
         for j in range(0, len(texts), 128):
             ti, tm = tids_all[j : j + 128].to(pl_module.device), tmask_all[j : j + 128].to(pl_module.device)
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
-                lp_u_toks.append(pl_module.net.text_gen.ar_log_probs(ti, tm, media_mem=None).float().cpu())
+                if use_let_txt:
+                    assert zt_all is not None
+                    lp_u_toks.append(
+                        pl_module.net.text_gen.ar_let_log_probs(
+                            ti, tm, zt_all[j : j + 128].to(pl_module.device), media_mem=None
+                        )
+                        .float()
+                        .cpu()
+                    )
+                else:
+                    lp_u_toks.append(pl_module.net.text_gen.ar_log_probs(ti, tm, media_mem=None).float().cpu())
         lp_u_tok = torch.cat(lp_u_toks, dim=0)
 
         N_t, K = top_t2i.shape
@@ -508,12 +529,26 @@ class Stage1EvalCallback(pl.Callback):
         for s in range(0, flat_t.numel(), chunk):
             mi, ti = flat_m[s : s + chunk], flat_t[s : s + chunk]
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
-                lp_c = pl_module.net.text_gen.ar_log_probs(
-                    tids_all[ti].to(pl_module.device),
-                    tmask_all[ti].to(pl_module.device),
-                    media_mem=mem_all[mi].to(pl_module.device),
-                    media_valid=val_all[mi].to(pl_module.device),
-                ).float().cpu()
+                if use_let_txt:
+                    assert zt_all is not None
+                    lp_c = (
+                        pl_module.net.text_gen.ar_let_log_probs(
+                            tids_all[ti].to(pl_module.device),
+                            tmask_all[ti].to(pl_module.device),
+                            zt_all[ti].to(pl_module.device),
+                            media_mem=mem_all[mi].to(pl_module.device),
+                            media_valid=val_all[mi].to(pl_module.device),
+                        )
+                        .float()
+                        .cpu()
+                    )
+                else:
+                    lp_c = pl_module.net.text_gen.ar_log_probs(
+                        tids_all[ti].to(pl_module.device),
+                        tmask_all[ti].to(pl_module.device),
+                        media_mem=mem_all[mi].to(pl_module.device),
+                        media_valid=val_all[mi].to(pl_module.device),
+                    ).float().cpu()
             diff = lp_c - lp_u_tok[ti]
             raw_out.append(lp_c.sum(dim=1))
             pmi_out.append(diff.sum(dim=1))

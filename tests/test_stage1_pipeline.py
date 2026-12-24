@@ -106,3 +106,135 @@ def test_stage1c_batch_lme_prior_and_recipe():
     prior = torch.logsumexp(lp.masked_fill(eye, -float("inf")), dim=0) - math.log(G - 1)
     pmi_diag = (lp - prior[None, :]).diag()
     assert torch.allclose(pmi_diag, torch.full((G,), 10.0, dtype=torch.float64), atol=1e-6)
+
+
+def test_let_mixture_head_math_and_fixed_kappa():
+    from src.models.mrepr import LeTMixtureHead
+
+    torch.manual_seed(0)
+    head = LeTMixtureHead(target_dim=16, cond_dim=24, num_codes=32, kappa=16.0)
+    # kappa must NEVER be a learnable parameter (otherwise it cheats the dropped Bessel normalizer!)
+    assert all("kappa" not in n for n, _ in head.named_parameters())
+
+    y = torch.randn(6, 16)
+    c1 = torch.randn(6, 24)
+    c0 = torch.randn(6, 24)
+    nll = head.nll(y, c1)
+    assert (nll >= -1e-5).all() and torch.isfinite(nll).all()
+    # Scale invariance on target vector (spherical vMF density depends only on unit direction y_bar)
+    assert torch.allclose(head.log_prob(y, c1), head.log_prob(7.3 * y, c1), atol=1e-5)
+    # Precomputed target_kernel matches direct log_prob & estimate_pmi exactly
+    tk = head.precompute_target_kernel(y)
+    assert torch.allclose(head.log_prob(y, c1), head.log_prob(None, c1, target_kernel=tk), atol=1e-5)
+    pmi = head.estimate_pmi(y, c1, c0, target_kernel=tk)
+    assert torch.allclose(pmi, head.log_prob(y, c1) - head.log_prob(y, c0), atol=1e-5)
+
+
+def test_let_text_generator_has_zero_future_token_leakage():
+    from src.models.mrepr import DiscreteTextGenerator
+
+    torch.manual_seed(0)
+    gen = DiscreteTextGenerator(
+        vocab_size=64, dim=32, depth=2, num_heads=4, max_len=12, mode="ar",
+        head_type="let", target_dim=32, let_num_codes=32, let_kappa=16.0,
+    ).eval()
+    tids = torch.randint(3, 64, (2, 10))
+    tmask = torch.ones(2, 10, dtype=torch.bool)
+    tids_pert = tids.clone()
+    tids_pert[:, 5:] = (tids_pert[:, 5:] + 7) % 60 + 3
+    with torch.no_grad():
+        h1 = gen(tids, tmask, media_mem=None)
+        h2 = gen(tids_pert, tmask, media_mem=None)
+    # Position 5 predicts z_{t,5} from raw [BOS, t_0..t_4] -> changing t_5..t_9 MUST NOT alter h[:, :6]!
+    assert torch.allclose(h1[:, :6], h2[:, :6], atol=1e-6)
+
+
+def test_iter2_three_arms_forward_backward_and_teacher_isolation(tmp_path):
+    from src.models.iter2_teacher import FrozenIter1Teacher, spherical_kmeans_init
+    from src.models.lit_stage1 import Stage1LitModule, make_stage1_recipe
+
+    torch.manual_seed(0)
+    # Verify all 3 Frozen Iter-2 recipes build cleanly
+    for r in ("iter2_let_img_ar_txt", "iter2_let_bidir", "iter2_flow_img_ar_txt"):
+        kind, cfg = make_stage1_recipe(r, vocab_size=64, bos_id=1, mask_id=2, pad_id=0, max_text_len=12, model_size="tiny", teacher_dim=32)
+        assert kind == "mrepr" and cfg.media_target_dim == 32
+
+    # Tiny end-to-end forward + backward across all 3 Frozen Iter-2 modes
+    patches = torch.randn(4, 16, 16)
+    media_tgt = torch.randn(4, 16, 24)
+    text_tgt = torch.randn(4, 10, 24)
+    tids = torch.randint(3, 64, (4, 10))
+    tmask = torch.ones(4, 10, dtype=torch.bool)
+
+    for m_head, t_head in (("let", "discrete"), ("let", "let"), ("flow", "discrete")):
+        cfg = MRePRConfig(
+            patch_dim=16, num_patches=16, grid=(4, 4), vocab_size=64, max_text_len=12,
+            enc_dim=32, enc_depth=1, enc_heads=4, repr_dim=16,
+            mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4, flow_width=64, flow_depth=1,
+            mar_n_mc=4, mar_p_repeat=4, static_mar_masks=True, media_mask_ratio_cm=(0.0, 0.0),
+            media_target_dim=24, media_head_type=m_head, t2i_pmi_scale_mode="sqrt_n_masked",
+            text_mode="ar", text_head_type=t_head, text_target_dim=24,
+            text_dec_depth=1, text_dec_heads=4, cond_drop=0.05,
+            let_num_codes=32, let_kappa=16.0,
+            k_neg=3, pmi_prior_mode="batch_lme", repr_loss_type="sym_kl_ppmi", kl_temp=0.35, repr_cosine=True,
+            w_gen_text=1.0, w_gen_media=1.0, w_i2t=1.0, w_t2i=0.5, w_i2i=0.1,
+        )
+        model = MultimodalRePR(cfg)
+        out = model(patches, tids, tmask, repr_weight_scale=1.0, media_targets=media_tgt, text_targets=text_tgt if t_head == "let" else None)
+        assert torch.isfinite(out["total"]) and torch.isfinite(out["pmi_i2t_pos"]) and torch.isfinite(out["pmi_t2i_pos"])
+        out["total"].backward()
+        assert model.repr_media_cm.weight.grad is not None
+        if m_head == "let":
+            assert model.media_gen.let_head.codebook.grad is not None
+        if t_head == "let":
+            assert model.text_gen.let_head.codebook.grad is not None
+
+    # Verify spherical k-means + FrozenIter1Teacher bundle isolation (teacher NOT in Lightning state_dict!)
+    codes = spherical_kmeans_init(torch.randn(128, 32), num_codes=16, n_iters=4)
+    assert codes.shape == (16, 32) and torch.allclose(codes.norm(dim=-1), torch.ones(16), atol=1e-5)
+    enc_cfg = dict(patch_dim=768, num_patches=196, grid=[14, 14], vocab_size=30522, max_text_len=64, enc_dim=192, enc_depth=1, enc_heads=3)
+    t_obj = FrozenIter1Teacher(enc_cfg, torch.zeros(192), torch.ones(192), torch.zeros(192), torch.ones(192), codes_i := spherical_kmeans_init(torch.randn(64, 192), 4096, n_iters=1), codes_i)
+    bpath = tmp_path / "teacher.pt"
+    torch.save(
+        dict(
+            enc_cfg=enc_cfg,
+            state_dict=t_obj.state_dict(),
+            media_mean=torch.zeros(192),
+            media_std=torch.ones(192),
+            text_mean=torch.zeros(192),
+            text_std=torch.ones(192),
+            media_codes_init=codes_i,
+            text_codes_init=codes_i,
+        ),
+        bpath,
+    )
+    lit = Stage1LitModule(recipe="iter2_let_bidir", model_size="tiny", compile_model=False, teacher_bundle=str(bpath))
+    assert all("_teacher" not in k for k in lit.state_dict().keys())
+    assert lit._get_teacher() is not None
+
+    # Exercise ALL eval paths (fast + slow I->T + _score_t2i_pairs + slow MAR T->I) across all 3 Frozen Iter-2 arms!
+    from src.callbacks.stage1_eval import Stage1EvalCallback
+
+    imgs_u8 = [torch.randint(0, 256, (3, 224, 224), dtype=torch.uint8) for _ in range(4)]
+    caps = [
+        "a red dog running on green grass",
+        "a small blue boat on calm water",
+        "two people walking down a city street",
+        "a white cat sleeping on a wooden chair",
+    ]
+    for recipe in ("iter2_let_img_ar_txt", "iter2_let_bidir", "iter2_flow_img_ar_txt"):
+        m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False, teacher_bundle=str(bpath)).eval()
+        zi = m.encode_images_list(imgs_u8, batch_size=2)
+        zt = m.encode_texts_list(caps, batch_size=2)
+        assert zi.shape[0] == 4 and zt.shape[0] == 4 and torch.isfinite(zi).all() and torch.isfinite(zt).all()
+        s_i2t = m.slow_i2t_token_logps(imgs_u8, caps, chunk=4)
+        for k in ("raw_ll", "uncond_pmi", "content_pmi"):
+            assert s_i2t[k].shape == (4, 4) and torch.isfinite(s_i2t[k]).all()
+        top_t2i = torch.tensor([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=torch.long)
+        s_rr = Stage1EvalCallback._score_t2i_pairs(m, imgs_u8, caps, top_t2i, chunk=4)
+        for k in ("raw_ll", "uncond_pmi", "content_pmi"):
+            assert s_rr[k].shape == (4, 2) and torch.isfinite(s_rr[k]).all()
+        s_mar = m.slow_mar_t2i_matrix(imgs_u8[:2], caps[:2], n_mc=2, mask_ratio=0.85, p_repeat=4, chunk=2)
+        assert s_mar.shape == (2, 2) and torch.isfinite(s_mar).all()
+
+

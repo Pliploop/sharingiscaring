@@ -34,8 +34,12 @@ def main():
             "mrepr_ar_s1b",
             "mrepr_bidir_s1b",
             "mrepr_bidir_s1c",
+            "iter2_let_img_ar_txt",
+            "iter2_let_bidir",
+            "iter2_flow_img_ar_txt",
         ],
     )
+    p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")
     p.add_argument("--model-size", type=str, default="small", choices=["tiny", "small", "base", "large"])
     p.add_argument("--grad-checkpointing", action="store_true")
     p.add_argument("--run-name", type=str, default=None)
@@ -99,6 +103,7 @@ def main():
         gen_warmup_steps=args.gen_warmup_steps,
         repr_every_n_steps=args.repr_every,
         compile_model=(not args.no_compile and not args.grad_checkpointing),
+        teacher_bundle=args.teacher_bundle,
     )
     dm = MONETDataModule(
         batch_size=args.batch_size,
