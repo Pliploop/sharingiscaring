@@ -233,18 +233,34 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - **Crucial mechanistic insight (honest diagnostic):** Arm 1's massive jump came primarily from **LeT's directional mixture objective dramatically upgrading the shared image encoder $E_I$** (`RankMe_I: 25.7 → 34.8`), which boosted the Image→Text captioner's visual gain by **`+60.3%`** (`0.0592 → 0.0949 nats/tok`, `MH160_bk 0.471 → 0.562`, beating even 2.6× larger `Large` Iter-1's `0.537`!). Meanwhile, standalone `T→I` LeT PMI at `85%` masking remained small (`+0.27 / -0.17` nats, `0.513` OOD Flickr48 AUROC) — consistent with globally contextualized bidirectional Iter-1 teacher patch latents being largely predictable from the 15% (29) visible patches alone, leaving little residual for text until `mask_ratio → 1.0`.
   - **Bidirectional Continuous LeT (Arm 2):** Beat Iter-1 (`0.1543 vs 0.1458`) and Flow-Matching Control (`0.1362`) with near-zero amortization lag (`0.466` fast vs `0.467` slow bank), confirming continuous LeT text modeling works cleanly without collapse — but hit the exact Iter-1 text-teacher ceiling predicted beforehand (`MH160_bk = 0.467 ≈ 0.471`, vs `0.562` for discrete BPE in Arm 1) and softened `SwapAttr` (`0.523 / 0.443` slow).
 
-### S2-002 — Stage 2b Six-Way Base Follow-Up Suite (Iter-3, 100%-Mask `T→I`, MI Token Weighting, Online EMA+LeT, Online JEM, Unified LeT; `RDR-008`) `[Running]`
+### S2-002 — Stage 2b Six-Way Base Follow-Up Suite (Iter-3, 100%-Mask `T→I`, MI Token Weighting, Online EMA+LeT, Online JEM, Unified LeT; `RDR-008`) `[Preliminary — Running, Step 5k Snapshot]`
 - **Commit:** `0fbbd71` | **Decision:** `RDR-008` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2b-let-jem-base`)
-- **Prep & GPU Smoke (`41599475`, `sbg23` A100-40GB):**
+- **Prep & GPU Smoke (`41599475`, `COMPLETED 6m31s`, `sbg23` A100-40GB):**
   - Extracted frozen Base Iter-2 teacher bundle from Arm 1 (`41493602`/`dx2dba4v`): `/gpfs/scratch/acw749/sharing_is_caring/teachers/base_iter2_arm1_25k_teacher.pt` (`802.0 MB`, `ref_bank` zero-leakage, `K = 4096` spherical $k$-means codes).
   - Measured Base `B=128` (`grad_checkpointing=True`) VRAM & full-PMI step speed: `iter2_let_img_t2i100_ar_txt` (`18.1 GB`, `2202 ms/step` — 31% faster via text-only `T→I`), `iter2_let_img_miw_ar_txt` (`17.8 GB`, `3198 ms/step`), `online_ema_let_ar_txt` (`17.6 GB`, `3135 ms/step`), `online_jem_ar_txt` (`19.8 GB`, `3156 ms/step`, initial `gen_m = 8.338 ≈ log(4096)`), `unified_let_decoupled` (`16.9 GB`, `3863 ms/step`).
-- **SLURM Jobs (all Base `768d × 12L`, 25k steps, `B=128`, `lr=3e-4`, `andrena`, chained `afterok:41599475`):**
-  - `41600055` (`sic_i3_letImg`, 22h): **Frozen Iter-3** (`iter3_let_img_ar_txt` from Arm 1 Iter-2 teacher) — tests continued self-bootstrapping toward beating Base CLIP on fast retrieval alone.
-  - `41600056` (`sic_i2_t2i100`, 22h): **Frozen Iter-2 + `100%` Masked `T→I`** (`iter2_let_img_t2i100_ar_txt`) — eliminates the `85%` visible-patch global-context shortcut (`16×` faster text-only `T→I`).
-  - `41600057` (`sic_i2_miw`, 22h): **Frozen Iter-2 + In-Batch MI Token Weighting** (`iter2_let_img_miw_ar_txt`) — automatically downweights stopwords/SEO boilerplate in `I→T` PMI via in-batch visual std.
-  - `41600058` (`sic_onl_ema`, 22h): **Single-Stage Online EMA + LeT from Scratch** (`online_ema_let_ar_txt`) — collapses Iter-1 & Iter-2 into one 25k run with EMA image encoder, running per-channel standardization, LeT mixture head, and masked pixel-recon + std-floor anchors.
-  - `41600059` (`sic_onl_jem`, 22h): **Single-Stage Online JEM from Scratch** (`online_jem_ar_txt`, `arXiv:2610.10013`) — EMA $K=4096$ categorical patch head ($\tau=0.1$) + InfoMax global entropy ($\mathcal{R}_{\text{global}}$) + early-layer spatial cosine-similarity preservation ($\mathcal{R}_{\text{struct}}$) + exact zero-MC cross-entropy PMI.
-  - `41600060` (`sic_uni_let`, 30h): **From-Scratch Unified LeT + Decoupled Fast PMI Student** (`unified_let_decoupled`) — one unified 12L Transformer (`[clean_img → text]` + `[text → noisy/masked_img]` with NEPA-style `sg(LinearPatchEmbed)`) distilled online into a completely separate Base dual-encoder student.
+- **Observed Step-5,000 Snapshot (`20%` of 25k, all 6 Base runs + Large Iter-1 actively running on GPUs):**
+  | Model (Step 5,000, `B=128`) | Job / W&B | MONET Fast (Rerank) | Flickr Fast (Rerank) | COCO Fast | MH160 f/bk | T→I AUROC (MH48/FL48) | `corr(T→I, I→T)` (MH/FL) | $G_T$ Gain | RankMe (I/T) |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | **Base CLIP** (baseline) | `iz97jhb4` | `0.1042` (—) | `0.0485` (—) | `0.0221` | — | — | — | — | `23.2/22.3` |
+  | **Base Iter-1** (pixel MAR) | `41219166` / `uuvodm4a` | `0.0531` (`0.0663`) | `0.0254` (`0.0355`) | `0.0109` | `0.234/0.316` | `0.567/0.497` | `0.103/0.240` | `0.0437` | `16.1/21.0` |
+  | **Large Iter-1** (pixel MAR, running) | `41481668` / `xeyku4gr` | `0.0575` (`0.0745`) | `0.0284` (`0.0379`) | `0.0113` | `0.268/0.314` | `0.670/0.499` | `0.227/0.179` | `0.0458` | `17.5/21.4` |
+  | **Frozen Iter-2 Arm 1** (LeT `85%`) | `41493602` / `dx2dba4v` | `0.0802` (`0.1055`) | `0.0414` (`0.0572`) | `0.0185` | `0.355/0.358` | `0.609/0.497` | `0.300/0.129` | `0.0569` | `24.0/23.2` |
+  | **Frozen Iter-3** (from Arm 1) | `41600055` / `x2ucu8tx` | `0.0836` (**`0.1084`**) | `0.0396` (`0.0560`) | `0.0191` | `0.350/`**`0.407`** | `0.674/0.535` | `0.170/0.022` | **`0.0653`** | **`25.6`**`/24.2` |
+  | **Frozen Iter-2 + `100%` Masked `T→I`** | `41600056` / `jqcsnwf2` | **`0.0858`** (`0.1082`) | **`0.0426`** (`0.0558`) | **`0.0200`** | **`0.363`**`/0.395` | **`0.900/0.707`** | **`0.723/0.547`** | `0.0589` | `23.8/`**`25.1`** |
+  | **Frozen Iter-2 + MI Token Weighting** | `41600057` / `foi17dro` | `0.0688` (`0.0964`) | `0.0337` (`0.0448`) | `0.0149` | `0.294/0.390` | `0.596/0.484` | `0.224/0.122` | `0.0499` | `20.6/20.5` |
+  | **Online EMA + LeT** (from scratch) | `41600058` / `2ah70bvk` | **`0.0801`** (`0.1007`) | **`0.0397`** (`0.0531`) | **`0.0186`** | `0.330/0.346` | `0.610/0.536` | `0.171/0.156` | `0.0453` | `23.2/22.6` |
+  | **Online JEM** (from scratch) | `41600059` / `lb7ue1ss` | `0.0720` (`0.0929`) | `0.0324` (`0.0453`) | `0.0145` | `0.320/0.358` | `0.530/0.498` | `0.102/0.188` | `0.0454` | `23.6/22.5` |
+  | **Unified LeT + Decoupled Student** | `41600060` / `llz1hnf0` | *(pending 5k)* | *(pending 5k)* | *(pending 5k)* | — | — | — | — | — |
+- **Key Step-5k Breakthroughs & Negative Diagnostics:**
+  - **`100%` Masked `T→I` shattered the OOD chance wall (`41600056`):** OOD Flickr48 `T→I` AUROC jumped `0.497 → 0.707` (`+21.0 pts`), MONET48 AUROC jumped `0.609 → 0.900` (`+29.1 pts`), and cross-directional rank agreement `corr(T→I, I→T)` jumped `0.300 → 0.723` (MONET) and `0.129 → 0.547` (OOD Flickr) while cutting full-PMI step time by `31%` and setting a new all-time step-5k retrieval record (`0.0858` MONET, `0.0426` Flickr, `0.0200` COCO = `90.5%` of Base CLIP fast).
+  - **Single-stage Online EMA + LeT (`41600058`) matched Frozen Iter-2 from scratch:** Hit `0.0801` MONET (`+50.8%` over pixel-MAR Iter-1 `0.0531`, tied with Frozen Iter-2 `0.0802`), `0.0397` Flickr (`+56.3%`, reranked `0.0531` already beats Base CLIP `0.0485` at equal compute!), and `0.0186` COCO (`+70.6%`) with zero frozen teacher — even before turning on `100%` masked `T→I`.
+  - **Single-stage Online JEM (`41600059`) trained cleanly without collapse:** Hit `0.0720` MONET (`+35.6%` over Base Iter-1, beating Large Iter-1 `0.0575`) and `RankMe_I = 23.6` (> Base CLIP `23.2`) on its first untuned iteration.
+  - **Negative result so far — MI token weighting (`41600057`):** Lagged unweighted Arm 1 (`0.0688` vs `0.0802`) with a `9.6 pt` distillation gap vs its own strong slow teacher (`0.390`), indicating noisy early visual-variance weights before the captioner warms up.
+- **Planned Research Program (after current 7-job batch finishes 25k):**
+  - **Goal:** Converge on one sleek, elegant single-stage generative representation learning method (leading candidate: `Online EMA + LeT` or `Online JEM` + `100%` Masked `Text→Image` + Discrete AR Text + Bidirectional Slow Reranking, plus checking `Unified LeT` at 25k).
+  - **Axis A (Model-Size Scaling):** `Tiny / Small / Base / Large` on the locked flagship recipe vs completed CLIP ladder + matched CoCa+EMA-LeT control (isolating generative PMI factorization from visual SSL + captioning).
+  - **Axis B (Data-Scale Scaling):** Warmup–Stable–Decay (WSD) horizon scaling (`1M → 3.2M → 10M → 25M` unique pairs) vs matched WSD CLIP, plus fluency-matched compositional eval (SugarCrepe/Winoground) and audio/music transfer (`AudioSetCaps`/`WavCaps`/`Song Describer`).
+
 
 
 

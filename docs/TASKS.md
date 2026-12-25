@@ -1,16 +1,22 @@
 # Tasks — SharingIsCaring (Multimodal RePR)
 
 ## Backlog
+- **S2-003 Flagship Single-Stage Synthesis (After Current 25k Batch):** combine the winning online visual objective (`Online EMA + LeT` or `Online JEM`, or `Unified LeT`) with `100%` Masked `Text→Image` and **bidirectional slow reranking** (`PMI_{I→T} + PMI_{T→I}`), keeping the method sleek and purely generative.
+- **S2-004 Matched CoCa + EMA-LeT Control:** identical visual EMA-LeT + captioning backbone, swapping only our PMI factorization for InfoNCE, to isolate what explicit bidirectional PMI factorization uniquely buys.
+- **S2-005 Two-Axis Scaling Program (Axis A: `T / S / B / L` Model Scale; Axis B: WSD `1M → 3.2M → 10M → 25M` Data Scale):** run our locked flagship single-stage method across parameter and data horizons against matched CLIP (and CoCa) to test steeper generative scaling and fast-retrieval crossover.
 - **S1-003 Clean/Mixed Caption Control (`--caption-policy mixed`):** decouple noisy web alt-text SEO boilerplate from generative PMI sample efficiency on 50/50 alt-text + Florence-2 captions.
-- **S1-004 Compute-Matched 50k Base CLIP Control:** provide a 50k-step Base CLIP control alongside our 25k Base CLIP baseline to fairly benchmark two-cycle Frozen Iter-2/3 runs.
-- **S1-005 Fluency-Matched Compositional Eval (SugarCrepe / Winoground):** measure visual attribute/relation binding without the language-prior PMI inversion observed on ungrammatical `swap_order` foils.
-- **S1-006 Larger-$K$ Cached-KV Cross-Attn & Pure-PMI vs CoCa Hybrid Control:** test whether $K=15 \to 63/127$ or a hybrid control isolates coarse instance-discrimination scaling from generative PMI geometry.
-- **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
+- **S1-005 Fluency-Matched Compositional Eval (SugarCrepe / Winoground) + Frozen Visual Linear Probing:** evaluate visual binding without language-prior inversion and test whether higher `RankMe` translates into stronger dense/classification visual features.
+- **S3-001 Stage 3 Audio/Music Transfer:** transfer the locked single-stage generative PMI method to `AudioSetCaps`, `WavCaps`, `Song Describer`, and `FGMCaps` vs matched `CLAP`/`PLAP` (including controllable generative query sampling).
 
 ## Running
-- **S2-002 Stage 2b Six-Way Base Suite (W&B `stage2b-let-jem-base`, `RDR-008`, 25k Base on `andrena`):** tests frozen Iter-3 scaling, 100%-masked `T→I`, MI token weighting, single-stage Online EMA+LeT, Online JEM categorical patch heads (`arXiv:2610.10013`), and From-Scratch Unified LeT + Decoupled Fast Student.
-  - Prep/smoke (`41599475`, `sbg23`); Iter-3 (`41600055`), 100%-Mask `T→I` (`41600056`), MI Token Weighting (`41600057`), Online EMA+LeT (`41600058`), Online JEM (`41600059`), Unified LeT (`41600060`).
-- **S1-008b Completing the 4-Point `T / S / B / L` Scaling Ladder (W&B `stage1c-batchlme`):** `Tiny` (`41481667`, `mdn2e202`) COMPLETED 25k; **`Large` (`41481668`, `xeyku4gr`) RUNNING now on `sae` (`rdg10`, 5h+ in)**.
+- **S2-002 Stage 2b Six-Way Base Suite (W&B `stage2b-let-jem-base`, `RDR-008`, 25k Base on `andrena` — Step 5k Snapshot In!):**
+  - `41600056` (`jqcsnwf2`, `100%` Masked `T→I`): **5k breakthrough** — `T→I` OOD Flickr48 AUROC `0.497 → 0.707`, MONET48 `0.609 → 0.900`, `corr(T→I,I→T)` `0.723/0.547`, MONET `0.0858`, COCO `0.0200` (`90.5%` of Base CLIP fast).
+  - `41600058` (`2ah70bvk`, `Online EMA + LeT` from scratch): **5k breakthrough** — `0.0801` MONET (`+50.8%` vs pixel Iter-1, tied with Frozen Iter-2), Flickr rerank `0.0531` (> Base CLIP `0.0485`) with zero frozen teacher.
+  - `41600055` (`x2ucu8tx`, `Frozen Iter-3`): 5k MONET `0.0836`, strongest slow bank `0.407` & `RankMe_I = 25.6`.
+  - `41600059` (`lb7ue1ss`, `Online JEM` from scratch): 5k MONET `0.0720` (`+35.6%` vs Iter-1), `RankMe_I = 23.6` (> Base CLIP), zero collapse.
+  - `41600057` (`foi17dro`, `MI Token Weighting`): 5k MONET `0.0688` (trailing unweighted `0.0802` due to noisy early weights).
+  - `41600060` (`llz1hnf0`, `From-Scratch Unified LeT + Decoupled Student`): running (`4h+`, approaching step 5k).
+- **S1-008b Completing the 4-Point `T / S / B / L` Iter-1 Scaling Ladder (W&B `stage1c-batchlme`):** `Large` (`41481668`, `xeyku4gr`) RUNNING on `sae` (`rdg10`, `10h17m` in; 5k MONET `0.0575`, Flickr `0.0284` / rerank `0.0379`).
 
 ## Agent Done (Needs Review)
 - **S2-001 Stage 2 Frozen Iter-2 3-Arm Base Shootout (3/3 COMPLETED 25k, `RDR-007`, W&B `stage2-frozen-iter2-base`):** **Arm 1 (Hybrid LeT-Image + Discrete AR Text, `41493602`/`dx2dba4v`) beat Base CLIP outright on zero-shot Flickr30K via top-20 reranking (`0.1143` vs `0.1032`, `+10.8%`)** and jumped `+38.1%` MONET (`0.2013` fast / `0.2520` reranked = `93.6%` of Base CLIP), `+67.8%` COCO (`0.0500` = `80.5%` of Base CLIP), and `+60.3%` $G_T$ visual gain (`0.0949 nats/tok`). Arm 2 (Bidir Continuous LeT, `41493603`/`i3vtlp8u`) beat Iter-1 (`0.1543`) with zero lag (`0.466/0.467`) but hit the Iter-1 text-teacher ceiling; Arm 3 (Flow-Matching Control, `41493604`/`3hy4x41c`) regressed (`0.1362`), proving **LeT's directional mixture head — not just latent targets — drove the breakthrough**.
