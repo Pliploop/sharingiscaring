@@ -1,17 +1,16 @@
 # Tasks — SharingIsCaring (Multimodal RePR)
 
 ## Backlog
-- **S2-003 From-Scratch Unified LeT + Fast PMI Student (Top Iter-1 Upgrade):** train a decoupled unified causal LeT backbone (`[I→T]` and `[T→I]`, `stop-gradient` linear patch targets + LeT mixture likelihood + MI-weighted token PMI) and distill a separate fast dual-encoder student with zero shared-encoder collapse or multitasking interference.
-- **S2-002 JEM-style Categorical Patch Heads (`arXiv:2610.10013`) for Iter-1:** replace raw-pixel MAR targets with online EMA $K=4096$ categorical patch distributions (high marginal + low conditional entropy InfoMax), giving zero-MC exact-nat `T→I` cross-entropy PMI from step 0 without frozen external tokenizers.
-- **S1-009 In-Batch Mutual-Information Token Weighting on Text Generator:** weight each web alt-text token in the `16×16` PMI sum by its empirical visual mutual information across the 16 images (zero extra forward passes) to silence stopwords and SEO boilerplate automatically.
 - **S1-003 Clean/Mixed Caption Control (`--caption-policy mixed`):** decouple noisy web alt-text SEO boilerplate from generative PMI sample efficiency on 50/50 alt-text + Florence-2 captions.
-- **S1-004 Step-Matched 45k CLIP Control:** provide an equal-step (`5.76M` pairs) CLIP baseline alongside our equal-compute 25k CLIP baseline.
+- **S1-004 Compute-Matched 50k Base CLIP Control:** provide a 50k-step Base CLIP control alongside our 25k Base CLIP baseline to fairly benchmark two-cycle Frozen Iter-2/3 runs.
 - **S1-005 Fluency-Matched Compositional Eval (SugarCrepe / Winoground):** measure visual attribute/relation binding without the language-prior PMI inversion observed on ungrammatical `swap_order` foils.
 - **S1-006 Larger-$K$ Cached-KV Cross-Attn & Pure-PMI vs CoCa Hybrid Control:** test whether $K=15 \to 63/127$ or a hybrid control isolates coarse instance-discrimination scaling from generative PMI geometry.
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the winning Multimodal RePR recipe to `AudioSetCaps` + `WavCaps` + `Song Describer` / `FGMCaps` / loudness-flat grounding vs `CLAP`/`PLAP`.
 
 ## Running
-- **S1-008b Completing the 4-Point `T / S / B / L` Scaling Ladder (W&B `stage1c-batchlme`):** `Tiny` (`41481667`, `mdn2e202`) COMPLETED 25k; **`Large` (`41481668`, `xeyku4gr`) RUNNING now on `sae` (`rdg10`, 3h35m in)**.
+- **S2-002 Stage 2b Six-Way Base Suite (W&B `stage2b-let-jem-base`, `RDR-008`, 25k Base on `andrena`):** tests frozen Iter-3 scaling, 100%-masked `T→I`, MI token weighting, single-stage Online EMA+LeT, Online JEM categorical patch heads (`arXiv:2610.10013`), and From-Scratch Unified LeT + Decoupled Fast Student.
+  - Prep/smoke (`41599475`, `sbg23`); Iter-3 (`41600055`), 100%-Mask `T→I` (`41600056`), MI Token Weighting (`41600057`), Online EMA+LeT (`41600058`), Online JEM (`41600059`), Unified LeT (`41600060`).
+- **S1-008b Completing the 4-Point `T / S / B / L` Scaling Ladder (W&B `stage1c-batchlme`):** `Tiny` (`41481667`, `mdn2e202`) COMPLETED 25k; **`Large` (`41481668`, `xeyku4gr`) RUNNING now on `sae` (`rdg10`, 5h+ in)**.
 
 ## Agent Done (Needs Review)
 - **S2-001 Stage 2 Frozen Iter-2 3-Arm Base Shootout (3/3 COMPLETED 25k, `RDR-007`, W&B `stage2-frozen-iter2-base`):** **Arm 1 (Hybrid LeT-Image + Discrete AR Text, `41493602`/`dx2dba4v`) beat Base CLIP outright on zero-shot Flickr30K via top-20 reranking (`0.1143` vs `0.1032`, `+10.8%`)** and jumped `+38.1%` MONET (`0.2013` fast / `0.2520` reranked = `93.6%` of Base CLIP), `+67.8%` COCO (`0.0500` = `80.5%` of Base CLIP), and `+60.3%` $G_T$ visual gain (`0.0949 nats/tok`). Arm 2 (Bidir Continuous LeT, `41493603`/`i3vtlp8u`) beat Iter-1 (`0.1543`) with zero lag (`0.466/0.467`) but hit the Iter-1 text-teacher ceiling; Arm 3 (Flow-Matching Control, `41493604`/`3hy4x41c`) regressed (`0.1362`), proving **LeT's directional mixture head — not just latent targets — drove the breakthrough**.
