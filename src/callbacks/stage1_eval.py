@@ -26,6 +26,7 @@ import torch.nn.functional as F
 
 from src.models.lit_stage1 import Stage1LitModule
 from src.models.mrepr import MultimodalRePR
+from src.models.unified_let import UnifiedLeTWithStudent
 from src.pmi import STOPWORDS, bank_prior_pmi, pmi_calibration_metrics, retrieval_metrics, untie
 
 _ATTR_WORDS = {
@@ -273,8 +274,8 @@ class Stage1EvalCallback(pl.Callback):
         metrics["diag/norm_img"] = float(z_ref_i.norm(dim=-1).mean().item())
         metrics["diag/norm_txt"] = float(z_ref_t.norm(dim=-1).mean().item())
 
-        has_gt = isinstance(pl_module.net, MultimodalRePR) and pl_module.mcfg.w_gen_text > 0
-        has_mar = isinstance(pl_module.net, MultimodalRePR) and pl_module.mcfg.w_gen_media > 0
+        has_gt = isinstance(pl_module.net, (MultimodalRePR, UnifiedLeTWithStudent)) and pl_module.mcfg.w_gen_text > 0
+        has_mar = isinstance(pl_module.net, (MultimodalRePR, UnifiedLeTWithStudent)) and pl_module.mcfg.w_gen_media > 0
 
         if has_gt:
             # G_T conditional vs unconditional perplexity on ref_bank
@@ -384,8 +385,9 @@ class Stage1EvalCallback(pl.Callback):
                 # 3c. MAR T->I standalone diagnostic + cross-directional correlation corr(T->I, I->T)!
                 if has_mar:
                     n_m = min(self.mar_pool_n, n_sub)
+                    t2i_mr = 1.0 if pl_module.mcfg.t2i_full_mask else 0.85
                     S_mar = pl_module.slow_mar_t2i_matrix(
-                        sub_imgs[:n_m], sub_caps[:n_m], n_mc=16, mask_ratio=0.85, p_repeat=16
+                        sub_imgs[:n_m], sub_caps[:n_m], n_mc=16, mask_ratio=t2i_mr, p_repeat=16
                     )
                     rm_mar = retrieval_metrics(S_mar, prefix_m="i")
                     for k_m in ("i2t_R1", "t2i_R1", "mR", "auroc"):
@@ -428,8 +430,9 @@ class Stage1EvalCallback(pl.Callback):
                     cand_pair = torch.stack(
                         [torch.arange(n_mc_b), torch.arange(n_mc_b) + n_mc_b], dim=1
                     )  # (n_mc_b, 2)
+                    t2i_mr = 1.0 if pl_module.mcfg.t2i_full_mask else 0.85
                     S_mp = pl_module.slow_mar_t2i_matrix(
-                        c_imgs[:n_mc_b], all_pair_txt, cand_idx=cand_pair, n_mc=16, mask_ratio=0.85, p_repeat=16
+                        c_imgs[:n_mc_b], all_pair_txt, cand_idx=cand_pair, n_mc=16, mask_ratio=t2i_mr, p_repeat=16
                     )
                     metrics[f"comp_slow_mar/{pool_name}_{task_name}"] = float(
                         (S_mp[:, 0] > S_mp[:, 1]).float().mean().item()
@@ -472,7 +475,8 @@ class Stage1EvalCallback(pl.Callback):
         chunk: int = 128,
     ) -> dict[str, torch.Tensor]:
         """Score (N_txt, K) candidate image indices `top_t2i` for each caption using G_T."""
-        assert isinstance(pl_module.net, MultimodalRePR)
+        assert isinstance(pl_module.net, (MultimodalRePR, UnifiedLeTWithStudent))
+        is_unified = isinstance(pl_module.net, UnifiedLeTWithStudent)
         from src.models.mrepr import patchify_images
 
         # Encode all images once
@@ -483,7 +487,11 @@ class Stage1EvalCallback(pl.Callback):
                 x = x.float().div_(127.5).sub_(1.0)
             p = patchify_images(x, patch_size=16)
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
-                m, v = pl_module.net._encode_media_tokens(p, keep=None)
+                if is_unified:
+                    m = pl_module.net.embed_gen_patches(p)
+                    v = torch.ones((m.size(0), m.size(1)), dtype=torch.bool, device=pl_module.device)
+                else:
+                    m, v = pl_module.net._encode_media_tokens(p, keep=None)
             mems.append(m.cpu())
             vals.append(v.cpu())
         mem_all = torch.cat(mems, dim=0)
@@ -494,7 +502,7 @@ class Stage1EvalCallback(pl.Callback):
         empty_c = ~cmask_all.any(dim=1)
         cmask_all[empty_c] = tmask_all[empty_c]
 
-        use_let_txt = pl_module.mcfg.text_head_type == "let"
+        use_let_txt = (not is_unified) and pl_module.mcfg.text_head_type == "let"
         zt_all = None
         if use_let_txt:
             zt_chunks = []
@@ -509,7 +517,9 @@ class Stage1EvalCallback(pl.Callback):
         for j in range(0, len(texts), 128):
             ti, tm = tids_all[j : j + 128].to(pl_module.device), tmask_all[j : j + 128].to(pl_module.device)
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
-                if use_let_txt:
+                if is_unified:
+                    lp_u_toks.append(pl_module.net.ar_log_probs_from_img_z(None, ti, tm).float().cpu())
+                elif use_let_txt:
                     assert zt_all is not None
                     lp_u_toks.append(
                         pl_module.net.text_gen.ar_let_log_probs(
@@ -529,7 +539,13 @@ class Stage1EvalCallback(pl.Callback):
         for s in range(0, flat_t.numel(), chunk):
             mi, ti = flat_m[s : s + chunk], flat_t[s : s + chunk]
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
-                if use_let_txt:
+                if is_unified:
+                    lp_c = pl_module.net.ar_log_probs_from_img_z(
+                        mem_all[mi].to(pl_module.device),
+                        tids_all[ti].to(pl_module.device),
+                        tmask_all[ti].to(pl_module.device),
+                    ).float().cpu()
+                elif use_let_txt:
                     assert zt_all is not None
                     lp_c = (
                         pl_module.net.text_gen.ar_let_log_probs(

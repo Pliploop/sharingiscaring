@@ -37,6 +37,12 @@ def main():
             "iter2_let_img_ar_txt",
             "iter2_let_bidir",
             "iter2_flow_img_ar_txt",
+            "iter3_let_img_ar_txt",
+            "iter2_let_img_t2i100_ar_txt",
+            "iter2_let_img_miw_ar_txt",
+            "online_ema_let_ar_txt",
+            "online_jem_ar_txt",
+            "unified_let_decoupled",
         ],
     )
     p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")

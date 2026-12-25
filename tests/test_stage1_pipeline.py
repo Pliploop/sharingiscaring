@@ -238,3 +238,108 @@ def test_iter2_three_arms_forward_backward_and_teacher_isolation(tmp_path):
         assert s_mar.shape == (2, 2) and torch.isfinite(s_mar).all()
 
 
+def test_stage2b_all_new_methods_forward_backward_and_eval():
+    """Contract tests for t2i_full_mask, MI token weighting, online EMA+LeT, online JEM, and Unified LeT."""
+    from src.callbacks.stage1_eval import Stage1EvalCallback
+    from src.models.lit_stage1 import Stage1LitModule
+    from src.models.unified_let import UnifiedLeTWithStudent
+
+    torch.manual_seed(0)
+    patches = torch.randn(4, 16, 16)
+    media_tgt = torch.randn(4, 16, 32)
+    tids = torch.randint(3, 64, (4, 10))
+    tmask = torch.ones(4, 10, dtype=torch.bool)
+
+    # 1. t2i_full_mask + MI token weighting
+    cfg_100 = MRePRConfig(
+        patch_dim=16, num_patches=16, grid=(4, 4), vocab_size=64, max_text_len=12,
+        enc_dim=32, enc_depth=2, enc_heads=4, repr_dim=16,
+        mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4,
+        media_target_dim=32, media_head_type="let", t2i_pmi_scale_mode="sqrt_n_masked", t2i_full_mask=True,
+        pmi_mi_token_weight=True, let_num_codes=32, let_kappa=16.0,
+        text_mode="ar", text_dec_depth=1, text_dec_heads=4, cond_drop=0.05,
+        k_neg=3, pmi_prior_mode="batch_lme", repr_loss_type="sym_kl_ppmi", kl_temp=0.35, repr_cosine=True,
+        mar_p_repeat=8, w_gen_text=1.0, w_gen_media=1.0, w_i2t=1.0, w_t2i=0.5, w_i2i=0.1,
+    )
+    m_100 = MultimodalRePR(cfg_100)
+    out = m_100(patches, tids, tmask, media_targets=media_tgt)
+    assert torch.isfinite(out["total"]) and torch.isfinite(out["pmi_t2i_pos"])
+    out["total"].backward()
+
+    # 2. Online EMA + LeT (from scratch, batch-0 codebook init + pixel recon anchor + EMA update)
+    cfg_ema = MRePRConfig(
+        patch_dim=16, num_patches=16, grid=(4, 4), vocab_size=64, max_text_len=12,
+        enc_dim=32, enc_depth=2, enc_heads=4, repr_dim=16,
+        mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4,
+        media_target_dim=32, media_head_type="let", online_ema_mode="let",
+        let_num_codes=16, let_kappa=16.0, w_pixel_recon=0.5, w_var_reg=0.1,
+        text_mode="ar", text_dec_depth=1, text_dec_heads=4, cond_drop=0.05,
+        k_neg=3, pmi_prior_mode="batch_lme", repr_loss_type="sym_kl_ppmi", kl_temp=0.35, repr_cosine=True,
+        mar_p_repeat=4, w_gen_text=1.0, w_gen_media=1.0, w_i2t=1.0, w_t2i=0.5, w_i2i=0.1,
+    )
+    m_ema = MultimodalRePR(cfg_ema)
+    out_ema = m_ema(patches, tids, tmask)
+    assert bool(m_ema.ema_codebook_ready.item()) and torch.isfinite(out_ema["total"])
+    out_ema["total"].backward()
+    assert all(p.grad is None for p in m_ema.ema_media_encoder.parameters())
+    m_ema.update_ema(0.996)
+
+    # 3. Online JEM Categorical Patch Heads (InfoMax global + early-layer structural cosine + exact CE PMI)
+    cfg_jem = MRePRConfig(
+        patch_dim=16, num_patches=16, grid=(4, 4), vocab_size=64, max_text_len=12,
+        enc_dim=32, enc_depth=3, enc_heads=4, repr_dim=16,
+        mar_dec_dim=32, mar_dec_depth=1, mar_dec_heads=4,
+        media_target_dim=32, media_head_type="jem", online_ema_mode="jem", media_mask_ratio_cm=(0.0, 0.0),
+        let_num_codes=32, jem_tau=0.1, jem_early_layer=2, w_jem_global=0.5, w_jem_struct=1.0,
+        text_mode="ar", text_dec_depth=1, text_dec_heads=4, cond_drop=0.05,
+        k_neg=3, pmi_prior_mode="batch_lme", repr_loss_type="sym_kl_ppmi", kl_temp=0.35, repr_cosine=True,
+        mar_p_repeat=4, w_gen_text=1.0, w_gen_media=1.0, w_i2t=1.0, w_t2i=0.5, w_i2i=0.1,
+    )
+    m_jem = MultimodalRePR(cfg_jem)
+    out_jem = m_jem(patches, tids, tmask)
+    assert torch.isfinite(out_jem["total"]) and "jem_global" in out_jem and "jem_struct" in out_jem
+    out_jem["total"].backward()
+    assert all(p.grad is None for p in m_jem.ema_jem_head.parameters())
+    m_jem.update_ema(0.996)
+
+    # 4. From-Scratch Unified LeT + Decoupled Fast Student (verify strict zero-gradient isolation!)
+    cfg_uni = MRePRConfig(
+        patch_dim=16, num_patches=16, grid=(4, 4), vocab_size=64, max_text_len=12,
+        enc_dim=32, enc_depth=2, enc_heads=4, repr_dim=16,
+        media_target_dim=32, media_head_type="let", t2i_full_mask=True, pmi_mi_token_weight=True,
+        let_num_codes=16, let_kappa=16.0, w_pixel_recon=0.25,
+        text_mode="ar", cond_drop=0.05, k_neg=3, pmi_prior_mode="batch_lme",
+        repr_loss_type="sym_kl_ppmi", kl_temp=0.35, repr_cosine=True, mar_p_repeat=4,
+        w_gen_text=1.0, w_gen_media=1.0, w_i2t=1.0, w_t2i=0.5, w_i2i=0.0,
+    )
+    m_uni = UnifiedLeTWithStudent(cfg_uni)
+    out_uni = m_uni(patches, tids, tmask)
+    assert torch.isfinite(out_uni["total"]) and torch.isfinite(out_uni["pmi_i2t_pos"]) and torch.isfinite(out_uni["pmi_t2i_pos"])
+    # Check student-only backward touches ZERO unified generator parameters!
+    m_uni.zero_grad()
+    (out_uni["repr_i2t"] + out_uni["repr_t2i"]).backward(retain_graph=True)
+    assert m_uni.repr_media_cm.weight.grad is not None
+    assert m_uni.gen_patch_proj.weight.grad is None and all(p.grad is None for p in m_uni.gen_backbone.parameters())
+    m_uni.zero_grad()
+    out_uni["total"].backward()
+    assert m_uni.gen_patch_proj.weight.grad is not None
+
+    # 5. Exercise full Lightning eval interface on online_ema_let, online_jem, and unified_let_decoupled
+    imgs_u8 = [torch.randint(0, 256, (3, 224, 224), dtype=torch.uint8) for _ in range(2)]
+    caps = ["a red dog on green grass", "a small blue boat on water"]
+    for recipe in ("online_ema_let_ar_txt", "online_jem_ar_txt", "unified_let_decoupled"):
+        lit = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False).eval()
+        zi = lit.encode_images_list(imgs_u8, batch_size=2)
+        zt = lit.encode_texts_list(caps, batch_size=2)
+        assert zi.shape[0] == 2 and zt.shape[0] == 2 and torch.isfinite(zi).all()
+        s_i2t = lit.slow_i2t_token_logps(imgs_u8, caps, chunk=4)
+        assert s_i2t["uncond_pmi"].shape == (2, 2) and torch.isfinite(s_i2t["uncond_pmi"]).all()
+        s_rr = Stage1EvalCallback._score_t2i_pairs(lit, imgs_u8, caps, torch.tensor([[0, 1], [1, 0]]), chunk=4)
+        assert s_rr["uncond_pmi"].shape == (2, 2) and torch.isfinite(s_rr["uncond_pmi"]).all()
+        s_mar = lit.slow_mar_t2i_matrix(
+            imgs_u8, caps, n_mc=2, mask_ratio=(1.0 if lit.mcfg.t2i_full_mask else 0.85), p_repeat=4, chunk=2
+        )
+        assert s_mar.shape == (2, 2) and torch.isfinite(s_mar).all()
+
+
+

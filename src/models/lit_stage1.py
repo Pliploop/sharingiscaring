@@ -22,6 +22,7 @@ from transformers import AutoTokenizer
 
 from src.models.iter2_teacher import FrozenIter1Teacher
 from src.models.mrepr import MRePRConfig, MultimodalRePR, patchify_images
+from src.models.unified_let import UnifiedLeTWithStudent
 from src.networks.rope_vit import RoPEViT
 from src.pmi import content_token_mask
 from src.utils.masking import masked_mean_pool
@@ -321,6 +322,164 @@ def make_stage1_recipe(
             w_t2i=0.5,
             w_i2i=0.1,
         )
+    # Frozen Iter-3 (same Hybrid LeT-Image + Discrete AR recipe, bootstrapped from Arm 1 Iter-2 teacher)
+    if recipe == "iter3_let_img_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=t_dim,
+            media_head_type="let",
+            text_head_type="discrete",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=16,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Frozen Iter-2 Hybrid + 100% Masked Text->Image (eliminates 85% visible-patch global-context shortcut)
+    if recipe == "iter2_let_img_t2i100_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=t_dim,
+            media_head_type="let",
+            text_head_type="discrete",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            t2i_full_mask=True,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=32,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Frozen Iter-2 Hybrid + In-Batch MI Token Weighting (silences stopwords/SEO boilerplate in I->T PMI)
+    if recipe == "iter2_let_img_miw_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=t_dim,
+            media_head_type="let",
+            text_head_type="discrete",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            pmi_mi_token_weight=True,
+            pmi_mi_weight_floor=0.15,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=16,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Single-stage Online EMA + LeT from scratch (collapses Iter-1 & Iter-2 into one 25k run!)
+    if recipe == "online_ema_let_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=16,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Single-stage Online JEM Categorical Patch Heads from scratch (arXiv:2610.10013 InfoMax + spatial struct reg)
+    if recipe == "online_jem_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=4096,
+            media_head_type="jem",
+            text_head_type="discrete",
+            online_ema_mode="jem",
+            let_num_codes=4096,
+            jem_tau=0.1,
+            jem_early_layer=2,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            w_jem_global=0.5,
+            w_jem_struct=1.0,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=16,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # From-Scratch Unified LeT Generator + Decoupled Fast Dual-Encoder PMI Student
+    if recipe == "unified_let_decoupled":
+        return "unified_let", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="sqrt_n_masked",
+            t2i_full_mask=True,
+            pmi_mi_token_weight=True,
+            pmi_mi_weight_floor=0.15,
+            w_pixel_recon=0.25,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=32,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.0,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
@@ -365,7 +524,12 @@ class Stage1LitModule(pl.LightningModule):
             grad_checkpointing=grad_checkpointing,
             teacher_dim=None if teacher is None else teacher.enc_dim,
         )
-        self.net: nn.Module = MatchedCLIP(self.mcfg) if self.model_kind == "clip" else MultimodalRePR(self.mcfg)
+        if self.model_kind == "clip":
+            self.net: nn.Module = MatchedCLIP(self.mcfg)
+        elif self.model_kind == "unified_let":
+            self.net = UnifiedLeTWithStudent(self.mcfg)
+        else:
+            self.net = MultimodalRePR(self.mcfg)
 
         # Initialize LeT directional codebooks on the frozen teacher manifold via precomputed spherical k-means
         if teacher is not None and isinstance(self.net, MultimodalRePR):
@@ -509,9 +673,15 @@ class Stage1LitModule(pl.LightningModule):
             self.log("train/lr", opt.param_groups[0]["lr"], on_step=True, on_epoch=False)
         return loss
 
+    def on_train_batch_end(self, outputs, batch, batch_idx):
+        if isinstance(self.net, MultimodalRePR) and self.mcfg.online_ema_mode in ("let", "jem"):
+            prog = min(1.0, float(self.global_step) / max(1, int(self.hparams.max_steps)))
+            m = 0.996 + (0.999 - 0.996) * 0.5 * (1.0 - math.cos(math.pi * prog))
+            self.net.update_ema(momentum=m)
+
     def configure_optimizers(self):
         opt = torch.optim.AdamW(
-            self.parameters(),
+            [p for p in self.parameters() if p.requires_grad],
             lr=self.hparams.lr,
             betas=(0.9, 0.95),
             weight_decay=self.hparams.weight_decay,
@@ -587,7 +757,8 @@ class Stage1LitModule(pl.LightningModule):
         If `cand_idx` is None, scores the full (N_img, N_txt) matrix.
         If `cand_idx` is (N_img, K) long, scores ONLY those K candidate texts per image -> returns (N_img, K)!
         """
-        assert isinstance(self.net, MultimodalRePR) and self.mcfg.w_gen_text > 0
+        assert isinstance(self.net, (MultimodalRePR, UnifiedLeTWithStudent)) and self.mcfg.w_gen_text > 0
+        is_unified = isinstance(self.net, UnifiedLeTWithStudent)
         # 1. Encode all images once
         mems, vals = [], []
         for i in range(0, len(imgs_u8), 64):
@@ -596,7 +767,11 @@ class Stage1LitModule(pl.LightningModule):
                 x = x.float().div_(127.5).sub_(1.0)
             p = patchify_images(x, patch_size=16)
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
-                m, v = self.net._encode_media_tokens(p, keep=None)
+                if is_unified:
+                    m = self.net.embed_gen_patches(p)
+                    v = torch.ones((m.size(0), m.size(1)), dtype=torch.bool, device=self.device)
+                else:
+                    m, v = self.net._encode_media_tokens(p, keep=None)
             mems.append(m.cpu())
             vals.append(v.cpu())
         mem_all = torch.cat(mems, dim=0)
@@ -609,7 +784,7 @@ class Stage1LitModule(pl.LightningModule):
         empty_c = ~cmask_all.any(dim=1)
         cmask_all[empty_c] = tmask_all[empty_c]
 
-        use_let_txt = self.mcfg.text_head_type == "let"
+        use_let_txt = (not is_unified) and self.mcfg.text_head_type == "let"
         zt_all = None
         if use_let_txt:
             zt_chunks = []
@@ -626,7 +801,9 @@ class Stage1LitModule(pl.LightningModule):
             ti = tids_all[j : j + 128].to(self.device)
             tm = tmask_all[j : j + 128].to(self.device)
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
-                if use_let_txt:
+                if is_unified:
+                    lp_u_toks.append(self.net.ar_log_probs_from_img_z(None, ti, tm).float().cpu())
+                elif use_let_txt:
                     assert zt_all is not None
                     lp_u_toks.append(
                         self.net.text_gen.ar_let_log_probs(ti, tm, zt_all[j : j + 128].to(self.device), media_mem=None)
@@ -653,7 +830,9 @@ class Stage1LitModule(pl.LightningModule):
             t_dev = tids_all[ti].to(self.device)
             tm_dev = tmask_all[ti].to(self.device)
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
-                if use_let_txt:
+                if is_unified:
+                    lp_c = self.net.ar_log_probs_from_img_z(m_dev, t_dev, tm_dev).float().cpu()
+                elif use_let_txt:
                     assert zt_all is not None
                     lp_c = (
                         self.net.text_gen.ar_let_log_probs(
@@ -693,15 +872,53 @@ class Stage1LitModule(pl.LightningModule):
         p_repeat: int = 16,
         chunk: int = 64,
     ) -> torch.Tensor:
-        """Estimate MAR T->I denoising PMI on partial context B_I (mask_ratio=0.85, p_repeat=16 masked patches)."""
-        assert isinstance(self.net, MultimodalRePR) and self.mcfg.w_gen_media > 0
+        """Estimate Text->Image generative PMI (FlowHead, LeT mixture, JEM categorical, or Unified LeT)."""
+        assert isinstance(self.net, (MultimodalRePR, UnifiedLeTWithStudent)) and self.mcfg.w_gen_media > 0
         N_m, N_t = len(imgs_u8), len(texts)
         if cand_idx is None:
             cand_idx = torch.arange(N_t)[None, :].expand(N_m, N_t)
         K = cand_idx.size(1)
-
-        # Encode all texts once
         tids_all, tmask_all = self.tokenize(texts, device=torch.device("cpu"))
+
+        # Fast 100%-masked pure-text path for UnifiedLeTWithStudent
+        if isinstance(self.net, UnifiedLeTWithStudent):
+            N = self.mcfg.num_patches
+            scale_m = math.sqrt(float(N)) if self.mcfg.t2i_pmi_scale_mode == "sqrt_n_masked" else float(N)
+            h_t_chunks = []
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                mask_1 = self.net.gen_img_mask_tok.expand(1, N, -1)
+                h_0 = self.net.forward_order_t2i(
+                    mask_1, torch.ones((1,), device=self.device), text_ids=None, text_mask=None
+                ).squeeze(0).float()  # (N, D)
+                for j in range(0, N_t, 64):
+                    ti, tm = tids_all[j : j + 64].to(self.device), tmask_all[j : j + 64].to(self.device)
+                    b = ti.size(0)
+                    h_t = self.net.forward_order_t2i(
+                        self.net.gen_img_mask_tok.expand(b, N, -1), torch.ones((b,), device=self.device),
+                        text_ids=ti, text_mask=tm,
+                    )
+                    h_t_chunks.append(h_t.float().cpu())
+            h_t_all = torch.cat(h_t_chunks, dim=0)  # (N_t, N, D)
+            g = torch.Generator().manual_seed(0)
+            p_idx = torch.randperm(N, generator=g)[: min(p_repeat, N)].to(self.device)
+            h_0_p = h_0[p_idx]  # (P_rep, D)
+            out = torch.empty((N_m, K), dtype=torch.float32)
+            for i in range(N_m):
+                x = imgs_u8[i].unsqueeze(0).to(self.device)
+                if x.dtype == torch.uint8:
+                    x = x.float().div_(127.5).sub_(1.0)
+                patches = patchify_images(x, patch_size=16)
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                    z_tgt = self.net.embed_gen_patches(patches).squeeze(0)[p_idx].float()
+                tk_i = self.net.gen_let_head.precompute_target_kernel(z_tgt)
+                lp0 = self.net.gen_let_head.log_prob(None, h_0_p, target_kernel=tk_i)
+                c_ids = cand_idx[i].cpu()
+                h_c = h_t_all[c_ids][:, p_idx.cpu()].to(self.device)  # (K, P_rep, D)
+                lpc = self.net.gen_let_head.log_prob(None, h_c, target_kernel=tk_i[None, :, :])
+                out[i] = ((lpc - lp0[None, :]).mean(dim=-1) * scale_m).cpu()
+            return out
+
+        # Encode all texts once for MultimodalRePR
         txt_mems = []
         for j in range(0, N_t, 128):
             ti, tm = tids_all[j : j + 128].to(self.device), tmask_all[j : j + 128].to(self.device)
@@ -709,7 +926,30 @@ class Stage1LitModule(pl.LightningModule):
                 txt_mems.append(self.net._encode_text_tokens(ti, tm).cpu())
         txt_all = torch.cat(txt_mems, dim=0)
 
-        # Deterministic partial mask B_I + P_rep target patches per image
+        use_let_m = self.mcfg.media_head_type == "let"
+        use_jem_m = self.mcfg.media_head_type == "jem"
+        use_full_mask = mask_ratio >= 1.0 or self.mcfg.t2i_full_mask
+
+        # Precompute text-only decoder states once if 100%-masked!
+        dec_0_full = dec_t_full = None
+        if use_full_mask:
+            N = self.mcfg.num_patches
+            zero_1 = torch.zeros((1, N, self.mcfg.enc_dim), device=self.device)
+            empty_1 = torch.zeros((1, N), dtype=torch.bool, device=self.device)
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                dec_0_full = self.net.media_gen.decode_slots(zero_1, empty_1, text_mem=None).squeeze(0).float()
+                d_chunks = []
+                for j in range(0, N_t, 64):
+                    b = min(64, N_t - j)
+                    d_chunks.append(
+                        self.net.media_gen.decode_slots(
+                            zero_1.expand(b, -1, -1), empty_1.expand(b, -1),
+                            text_mem=txt_all[j : j + b].to(self.device),
+                            text_valid=tmask_all[j : j + b].to(self.device),
+                        ).float().cpu()
+                    )
+            dec_t_full = torch.cat(d_chunks, dim=0)
+
         g = torch.Generator().manual_seed(0)
         out = torch.empty((N_m, K), dtype=torch.float32)
         for i in range(N_m):
@@ -719,28 +959,38 @@ class Stage1LitModule(pl.LightningModule):
             patches = patchify_images(x, patch_size=16)  # (1, N, P)
             N = patches.size(1)
             perm = torch.randperm(N, generator=g)
-            n_vis = max(1, int(round((1.0 - mask_ratio) * N)))
+            n_vis = 0 if use_full_mask else max(1, int(round((1.0 - mask_ratio) * N)))
             keep = torch.zeros((1, N), dtype=torch.bool)
-            keep[0, perm[:n_vis]] = True
-            p_idx = perm[n_vis : n_vis + p_repeat].to(self.device)  # (P_rep,)
+            if n_vis > 0:
+                keep[0, perm[:n_vis]] = True
+            p_idx = perm[n_vis : n_vis + min(p_repeat, N - n_vis)].to(self.device)  # (P_rep,)
             keep_dev = keep.to(self.device)
 
-            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
-                enc_vis, _ = self.net._encode_media_tokens(patches, keep=keep_dev)
-                enc_full = self.net._scatter_visible(enc_vis, keep_dev, N)
-                dec_0 = self.net.media_gen.decode_slots(enc_full, keep_dev, text_mem=None)[:, p_idx]  # (1, P_rep, D)
-
-            m_tgt = self.extract_media_targets(patches)
-            m_tgt = patches if m_tgt is None else m_tgt
-            p_tgt = m_tgt[:, p_idx].float()  # (1, P_rep, D_tgt)
-            use_let_m = self.mcfg.media_head_type == "let"
+            if self.mcfg.online_ema_mode in ("let", "jem"):
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                    m_tgt, _ = self.net.extract_online_media_targets(patches, update_stats=False)
+            else:
+                m_tgt = self.extract_media_targets(patches)
+                m_tgt = patches if m_tgt is None else m_tgt
+            p_tgt = m_tgt[:, p_idx].float()  # (1, P_rep, D_tgt or K)
             scale_m = math.sqrt(float(N - n_vis)) if self.mcfg.t2i_pmi_scale_mode == "sqrt_n_masked" else float(N - n_vis)
+
+            if use_full_mask:
+                assert dec_0_full is not None and dec_t_full is not None
+                dec_0 = dec_0_full[p_idx].unsqueeze(0)
+            else:
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                    enc_vis, _ = self.net._encode_media_tokens(patches, keep=keep_dev)
+                    enc_full = self.net._scatter_visible(enc_vis, keep_dev, N)
+                    dec_0 = self.net.media_gen.decode_slots(enc_full, keep_dev, text_mem=None)[:, p_idx]
+
             if use_let_m:
                 assert self.net.media_gen.let_head is not None
                 tk_i = self.net.media_gen.let_head.precompute_target_kernel(p_tgt.squeeze(0))
                 t_mc = eps_mc = None
+            elif use_jem_m:
+                tk_i = t_mc = eps_mc = None
             else:
-                # Shared (t, eps) across all K candidates for image i!
                 from src.models.mrepr import sample_logit_normal_t
                 tk_i = None
                 t_mc = sample_logit_normal_t(
@@ -756,18 +1006,26 @@ class Stage1LitModule(pl.LightningModule):
                 sub = c_ids[s : s + chunk]
                 k_sub = sub.numel()
                 with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
-                    dec_t = self.net.media_gen.decode_slots(
-                        enc_full.expand(k_sub, -1, -1),
-                        keep_dev.expand(k_sub, -1),
-                        text_mem=txt_all[sub].to(self.device),
-                        text_valid=tmask_all[sub].to(self.device),
-                    )[:, p_idx]  # (k_sub, P_rep, D)
+                    if use_full_mask:
+                        assert dec_t_full is not None
+                        dec_t = dec_t_full[sub][:, p_idx.cpu()].to(self.device)
+                    else:
+                        dec_t = self.net.media_gen.decode_slots(
+                            enc_full.expand(k_sub, -1, -1),
+                            keep_dev.expand(k_sub, -1),
+                            text_mem=txt_all[sub].to(self.device),
+                            text_valid=tmask_all[sub].to(self.device),
+                        )[:, p_idx]
                     if use_let_m:
                         assert self.net.media_gen.let_head is not None
                         lp0 = self.net.media_gen.let_head.log_prob(None, dec_0.squeeze(0).float(), target_kernel=tk_i)
-                        lpc = self.net.media_gen.let_head.log_prob(
-                            None, dec_t.float(), target_kernel=tk_i[None, :, :]
-                        )  # (k_sub, P_rep)
+                        lpc = self.net.media_gen.let_head.log_prob(None, dec_t.float(), target_kernel=tk_i[None, :, :])
+                        sc = (lpc - lp0[None, :]).mean(dim=-1) * scale_m
+                        scores_i.extend(sc.float().cpu().tolist())
+                    elif use_jem_m:
+                        assert self.net.media_gen.jem_head is not None
+                        lp0 = self.net.media_gen.jem_head.expected_log_prob(p_tgt.squeeze(0), dec_0.squeeze(0).float())
+                        lpc = self.net.media_gen.jem_head.expected_log_prob(p_tgt.expand(k_sub, -1, -1), dec_t.float())
                         sc = (lpc - lp0[None, :]).mean(dim=-1) * scale_m
                         scores_i.extend(sc.float().cpu().tolist())
                     else:
