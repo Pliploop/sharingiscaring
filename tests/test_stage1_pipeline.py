@@ -342,4 +342,38 @@ def test_stage2b_all_new_methods_forward_backward_and_eval():
         assert s_mar.shape == (2, 2) and torch.isfinite(s_mar).all()
 
 
+def test_stage2c_flagship_synthesis_and_coca_control():
+    """Verify online_ema_let_t2i100_ar_txt, online_jem_t2i100_ar_txt, coca_ema_let_control, match_i2t scale, and bidir rerank."""
+    from src.callbacks.stage1_eval import Stage1EvalCallback
+    from src.models.lit_stage1 import Stage1LitModule
+
+    torch.manual_seed(0)
+    imgs_u8 = [torch.randint(0, 256, (3, 224, 224), dtype=torch.uint8) for _ in range(4)]
+    caps = [
+        "a red dog running on green grass",
+        "a small blue boat on calm water",
+        "two people walking down a city street",
+        "a white cat sleeping on a wooden chair",
+    ]
+    patches = torch.randn(4, 196, 768)
+    for recipe in ("online_ema_let_t2i100_ar_txt", "online_jem_t2i100_ar_txt", "coca_ema_let_control"):
+        m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False)
+        m.mcfg.k_neg = 3
+        tids, tmask = m.tokenize(caps, device=torch.device("cpu"))
+        out = m.net(patches, tids, tmask, repr_weight_scale=1.0)
+        assert torch.isfinite(out["total"])
+        if recipe == "coca_ema_let_control":
+            assert float(out["infonce"].item()) > 0.0 and float(out["repr_i2t"].item()) == 0.0
+        else:
+            assert torch.isfinite(out["pmi_t2i_pos"]) and torch.isfinite(out["pmi_i2t_pos"])
+        out["total"].backward()
+        m.eval()
+        cand = torch.tensor([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=torch.long)
+        s_i2t_mar = m.slow_mar_t2i_matrix(imgs_u8, caps, cand_idx=cand, mask_ratio=1.0, p_repeat=8, chunk=4)
+        s_t2i_mar = Stage1EvalCallback._score_t2i_mar_pairs(m, imgs_u8, caps, cand, p_repeat=8)
+        assert s_i2t_mar.shape == (4, 2) and torch.isfinite(s_i2t_mar).all()
+        assert s_t2i_mar.shape == (4, 2) and torch.isfinite(s_t2i_mar).all()
+
+
+
 

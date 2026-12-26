@@ -43,6 +43,9 @@ def main():
             "online_ema_let_ar_txt",
             "online_jem_ar_txt",
             "unified_let_decoupled",
+            "online_ema_let_t2i100_ar_txt",
+            "online_jem_t2i100_ar_txt",
+            "coca_ema_let_control",
         ],
     )
     p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")

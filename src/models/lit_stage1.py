@@ -480,6 +480,86 @@ def make_stage1_recipe(
             w_t2i=0.5,
             w_i2i=0.0,
         )
+    # Flagship Single-Stage Synthesis (RDR-009): Online EMA + LeT + scale-matched 100%-masked T->I!
+    if recipe == "online_ema_let_t2i100_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=32,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Pure-Generative Single-Stage Synthesis (RDR-009): Online JEM (zero pixel anchor) + scale-matched 100%-masked T->I!
+    if recipe == "online_jem_t2i100_ar_txt":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=4096,
+            media_head_type="jem",
+            text_head_type="discrete",
+            online_ema_mode="jem",
+            let_num_codes=4096,
+            jem_tau=0.1,
+            jem_early_layer=2,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_jem_global=0.5,
+            w_jem_struct=1.0,
+            k_neg=15,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl_ppmi",
+            pmi_floor=-2.5,
+            kl_temp=0.35,
+            repr_cosine=True,
+            mar_p_repeat=32,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.5,
+            w_i2i=0.1,
+        )
+    # Matched CoCa + EMA-LeT Discriminative Control (RDR-009): identical encoders + Online EMA+LeT + G_T captioner,
+    # swapping ONLY our explicit bidirectional PMI factorization for InfoNCE contrastive loss!
+    if recipe == "coca_ema_let_control":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=0.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+            w_infonce=1.0,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
@@ -931,6 +1011,81 @@ class Stage1LitModule(pl.LightningModule):
         use_full_mask = mask_ratio >= 1.0 or self.mcfg.t2i_full_mask
 
         # Precompute text-only decoder states once if 100%-masked!
+        if use_full_mask and (use_let_m or use_jem_m):
+            # Vectorized batched fast path for 100%-masked exact-nat LeT / JEM (scores 2048x20 in <4s!)
+            N = self.mcfg.num_patches
+            zero_1 = torch.zeros((1, N, self.mcfg.enc_dim), device=self.device)
+            empty_1 = torch.zeros((1, N), dtype=torch.bool, device=self.device)
+            g = torch.Generator().manual_seed(0)
+            p_idx = torch.randperm(N, generator=g)[: min(p_repeat, N)].to(self.device)
+            scale_m = (
+                1.0
+                if self.mcfg.t2i_pmi_scale_mode == "match_i2t"
+                else (math.sqrt(float(N)) if self.mcfg.t2i_pmi_scale_mode == "sqrt_n_masked" else float(N))
+            )
+            with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                dec_0_p = self.net.media_gen.decode_slots(zero_1, empty_1, text_mem=None)[0, p_idx].float()  # (P_rep, D)
+                d_chunks = []
+                for j in range(0, N_t, 64):
+                    b = min(64, N_t - j)
+                    d_chunks.append(
+                        self.net.media_gen.decode_slots(
+                            zero_1.expand(b, -1, -1), empty_1.expand(b, -1),
+                            text_mem=txt_all[j : j + b].to(self.device),
+                            text_valid=tmask_all[j : j + b].to(self.device),
+                        )[:, p_idx].float().cpu()
+                    )
+            dec_t_p = torch.cat(d_chunks, dim=0)  # (N_t, P_rep, D)
+
+            out = torch.empty((N_m, K), dtype=torch.float32)
+            for i0 in range(0, N_m, 64):
+                i1 = min(N_m, i0 + 64)
+                x = torch.stack(imgs_u8[i0:i1]).to(self.device)
+                if x.dtype == torch.uint8:
+                    x = x.float().div_(127.5).sub_(1.0)
+                patches = patchify_images(x, patch_size=16)
+                with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
+                    if self.mcfg.online_ema_mode in ("let", "jem"):
+                        m_tgt, _ = self.net.extract_online_media_targets(patches, update_stats=False)
+                    else:
+                        m_tgt = self.extract_media_targets(patches)
+                        m_tgt = patches if m_tgt is None else m_tgt
+                p_tgt = m_tgt[:, p_idx].float()  # (b, P_rep, D_tgt or K)
+                b_cur = i1 - i0
+                if use_let_m:
+                    assert self.net.media_gen.let_head is not None
+                    tk_b = self.net.media_gen.let_head.precompute_target_kernel(p_tgt)  # (b, P_rep, K_code)
+                    lp0_b = self.net.media_gen.let_head.log_prob(
+                        None, dec_0_p[None, :, :].expand(b_cur, -1, -1), target_kernel=tk_b
+                    )  # (b, P_rep)
+                else:
+                    assert self.net.media_gen.jem_head is not None
+                    tk_b = None
+                    lp0_b = self.net.media_gen.jem_head.expected_log_prob(
+                        p_tgt, dec_0_p[None, :, :].expand(b_cur, -1, -1)
+                    )  # (b, P_rep)
+
+                c_block = cand_idx[i0:i1].cpu()  # (b, K)
+                # Score K candidates in sub-chunks over K to keep VRAM tiny
+                k_step = max(1, min(K, chunk))
+                for ks in range(0, K, k_step):
+                    ke = min(K, ks + k_step)
+                    kc = ke - ks
+                    c_sub = c_block[:, ks:ke]  # (b, kc)
+                    dt_sub = dec_t_p[c_sub.reshape(-1)].to(self.device).reshape(b_cur, kc, p_idx.numel(), -1)
+                    if use_let_m:
+                        assert self.net.media_gen.let_head is not None and tk_b is not None
+                        lpc = self.net.media_gen.let_head.log_prob(
+                            None, dt_sub, target_kernel=tk_b[:, None, :, :].expand(-1, kc, -1, -1)
+                        )  # (b, kc, P_rep)
+                    else:
+                        assert self.net.media_gen.jem_head is not None
+                        lpc = self.net.media_gen.jem_head.expected_log_prob(
+                            p_tgt[:, None, :, :].expand(-1, kc, -1, -1), dt_sub
+                        )  # (b, kc, P_rep)
+                    out[i0:i1, ks:ke] = ((lpc - lp0_b[:, None, :]).mean(dim=-1) * scale_m).float().cpu()
+            return out
+
         dec_0_full = dec_t_full = None
         if use_full_mask:
             N = self.mcfg.num_patches

@@ -91,3 +91,20 @@
 - **Evidence:** `src/models/mrepr.py` (`JEMCategoricalHead`, online EMA, `t2i_full_mask`, `pmi_mi_token_weight`), `src/models/unified_let.py`, `docs/LEDGER.md` `S2-001`, `S2-002`.
 
 
+### RDR-009: Stage 2c — Flagship Single-Stage Synthesis (`Online EMA+LeT` & `Online JEM` + Scale-Matched `100%` `T→I` + Bidirectional Rerank) & Matched `CoCa + EMA-LeT` Control
+- **Date / Status:** 2026-12-26 | `Active`
+- **Context:** Stage 2b (`S2-002`, 5/6 completed 25k) established three decisive findings:
+  1. **Single-stage `Online EMA + LeT` from scratch (`41600058`) beat two-stage `Frozen Iter-2` across every gallery at half the compute** (`0.2061` MONET, `0.0875` Flickr, `0.1149` Flickr RR = `111.3%` CLIP, `0.0523` COCO, all-time best `0.310` slow FL160 and `0.0971` $G_T$ gain), eliminating the need for multi-cycle RePR bootstrapping.
+  2. **Single-stage `Online JEM` (`41600059`, zero pixel anchor) reached `0.1921` MONET and `34.4` RankMe (> CLIP) with zero collapse**, validating a purely generative collapse-free alternative.
+  3. **`100%` Masked `Text→Image` (`41600056`) shattered OOD `T→I` retrieval (`0.9185` MONET48 / `0.7232` OOD Flickr48 AUROC; `corr = 0.788 / 0.546`; slow MH160 `0.589 > 0.561`)**, *but* multiplying per-patch `100%`-mask PMI (`+1.25 / -1.45` nats) by `sqrt(196) = 14.0` inflated `pmi_t2i` to `+17.47 / -20.30 nats`, spiking `SymKL(tau_kl=0.35)` into a one-hot target and opening a `7.0`-pt fast lag (`0.519` vs `0.589`). Meanwhile, `MI Token Weighting` (`0.1465`) and `Unified LeT` (`0.0675` @ 15k, canceled) were clean negatives.
+- **Decision:** Introduce adaptive scale-matching (`t2i_pmi_scale_mode="match_i2t"`, aligning `pmi_t2i` block std to `pmi_i2t` inside `no_grad` so both directions live in the exact same nat regime for `SymKL` and the clipped-PMI anchor), add vectorized zero-leakage bidirectional reranking (`rerank_bidir_pmi`: `bank_z(fast) + bank_z(I→T) + bank_z(T→I)`), and launch a clean 3-arm **Base 25k** Stage 2c synthesis suite (`mar_t2i_every=2`, W&B group `stage2c-flagship-base`):
+  1. **`online_ema_let_t2i100_ar_txt`:** Flagship single-stage `Online EMA + LeT` + scale-matched `100%`-masked `T→I` + discrete AR text + bidirectional reranking.
+  2. **`online_jem_t2i100_ar_txt`:** Pure-generative `Online JEM` (zero pixel anchor) + scale-matched `100%`-masked `T→I` + discrete AR text + bidirectional reranking.
+  3. **`coca_ema_let_control`:** Identical encoders + `Online EMA+LeT` + `100%`-masked `T→I` + discrete AR captioner, swapping ONLY explicit bidirectional PMI factorization for InfoNCE contrastive loss (`w_infonce=1.0`).
+- **Rationale:** Combines our two winning single-stage mechanisms while fixing the exact `38`-nat `T→I` scale bug observed in `41600056`, and directly isolates what explicit bidirectional PMI buys over a parameter- and generator-matched CoCa baseline before committing compute to the 2-axis (`N × D`) scaling study.
+- **Rejected Alternatives:** Keeping `sqrt(196)` scaling on `100%`-masked `T→I` (causes `100×` MSE anchor clash and one-hot `SymKL`); running further `Unified LeT` or `MI Token Weighting` ablations (both clearly falsified in Stage 2b); launching the full `B=1024` scaling grid before verifying the synthesized flagship vs CoCa at Base 25k.
+- **Revisit When:** After all 3 Stage 2c Base 25k runs complete (~14–16h), lock the single flagship recipe and launch the `B=1024` WSD scaling study (`S2-005`).
+- **Evidence:** `src/models/mrepr.py` (`t2i_pmi_scale_mode="match_i2t"`, `w_infonce`), `src/callbacks/stage1_eval.py` (`rerank_bidir_pmi`), `tests/test_stage1_pipeline.py` (9/9 passing), `docs/LEDGER.md` `S2-002`, `S2-003`.
+
+
+

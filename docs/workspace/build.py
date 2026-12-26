@@ -152,67 +152,31 @@ def _render_md_blocks(md: str) -> str:
 
 
 def _build_kanban_data(
-    d_t100_5: dict | None,
-    d_ema_5: dict | None,
-    d_i3_5: dict | None,
-    d_jem_5: dict | None,
-    d_miw_5: dict | None,
-    d_uni_5: dict | None,
-    d_i1_l5: dict | None,
+    d_i1_l20: dict | None,
 ) -> list[dict]:
-    """Structured sleek Kanban columns synced with docs/TASKS.md + live scratch step-5k metrics.
+    """Structured sleek Kanban columns synced with docs/TASKS.md + live scratch metrics.
 
     Every card has clean plain-language titles (zero internal jargon), stage tags for filtering,
     concise scientific purpose, optional metric chips, and quiet monospace provenance.
     """
-    t100_m = _fmt(_g(d_t100_5, "fast_native/monet_heldout/mR"))
-    t100_fl = _fmt(_g(d_t100_5, "slow_mar_t2i/flickr30k_48/auroc"), 3)
-    ema_m = _fmt(_g(d_ema_5, "fast_native/monet_heldout/mR"))
-    ema_fr = _fmt(_g(d_ema_5, "rerank_content_pmi/flickr30k/mR"))
-    i3_m = _fmt(_g(d_i3_5, "fast_native/monet_heldout/mR"))
-    i3_bk = _fmt(_g(d_i3_5, "slow_bank_pmi/monet_heldout_160/mR"), 3)
-    jem_m = _fmt(_g(d_jem_5, "fast_native/monet_heldout/mR"))
-    jem_rk = _fmt(_g(d_jem_5, "diag/rankme_img"), 1)
-    miw_m = _fmt(_g(d_miw_5, "fast_native/monet_heldout/mR"))
-    uni_m = _fmt(_g(d_uni_5, "fast_native/monet_heldout/mR"))
-    l5_m = _fmt(_g(d_i1_l5, "fast_native/monet_heldout/mR"))
-    l5_fr = _fmt(_g(d_i1_l5, "rerank_content_pmi/flickr30k/mR"))
+    l20_m = _fmt(_g(d_i1_l20, "fast_native/monet_heldout/mR"))
+    l20_co = _fmt(_g(d_i1_l20, "fast_native/coco/mR"))
 
     return [
         {
             "id": "backlog",
             "title": "Backlog",
-            "subtitle": "Queued after active 25k batch completes",
+            "subtitle": "Queued after Stage 2c Base 25k batch locks the flagship",
             "accent": "#64748b",
             "cards": [
                 {
-                    "id": "S2-003",
-                    "stage": "stage2b",
-                    "tag": "Next · Priority",
-                    "tag_cls": "p1",
-                    "title": "Flagship Single-Stage Synthesis",
-                    "purpose": "Combine winning online visual objective (Online EMA+LeT or Online JEM) + 100%-masked Text→Image + bidirectional slow reranking (PMI_I→T + PMI_T→I) into one sleek, pure generative Iter-1 model.",
-                    "chips": [],
-                    "prov": "docs/TASKS.md · RDR-008 · after 25k batch",
-                },
-                {
-                    "id": "S2-004",
-                    "stage": "stage2b",
-                    "tag": "Control",
-                    "tag_cls": "neu",
-                    "title": "Matched CoCa + EMA-LeT Discriminative Control",
-                    "purpose": "Identical visual EMA-LeT + captioning backbone, swapping only our explicit PMI factorization for InfoNCE, to isolate what bidirectional PMI uniquely buys.",
-                    "chips": [],
-                    "prov": "docs/TASKS.md · RDR-008",
-                },
-                {
                     "id": "S2-005",
                     "stage": "scaling",
-                    "tag": "Scaling Program",
-                    "tag_cls": "acc",
-                    "title": "Two-Axis Scaling Laws (Model Size × Data Horizon)",
-                    "purpose": "Run the locked flagship single-stage method across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 25M web pairs against matched CLIP and CoCa to test crossover.",
-                    "chips": [],
+                    "tag": "Next · Scaling",
+                    "tag_cls": "p1",
+                    "title": "Two-Axis Scaling Laws (B=1024 4-GPU DDP · Model Size × WSD Data)",
+                    "purpose": "Run the locked single-stage flagship across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 32M web pairs against matched CLIP and CoCa (~720 A100-hrs / ~350 H200-hrs).",
+                    "chips": ["B=1024 DDP", "1M → 32M WSD"],
                     "prov": "docs/TASKS.md · Phase 2",
                 },
                 {
@@ -227,11 +191,11 @@ def _build_kanban_data(
                 },
                 {
                     "id": "S1-005",
-                    "stage": "stage2b",
+                    "stage": "stage2c",
                     "tag": "Evaluation",
                     "tag_cls": "neu",
                     "title": "Fluency-Matched Compositional Eval & Linear Probing",
-                    "purpose": "Evaluate visual binding on SugarCrepe / Winoground without language-prior inversion, and test whether higher RankMe translates to stronger frozen visual probes.",
+                    "purpose": "Evaluate visual binding on SugarCrepe / Winoground without language-prior inversion, and test whether higher RankMe (35.7 vs 29.9) yields stronger frozen visual probes.",
                     "chips": [],
                     "prov": "docs/TASKS.md · Phase 2",
                 },
@@ -250,78 +214,48 @@ def _build_kanban_data(
         {
             "id": "running",
             "title": "Running",
-            "subtitle": "7 GPU jobs executing cleanly toward 25k steps",
+            "subtitle": "4 GPU jobs executing cleanly toward 25k steps",
             "accent": C_REP,
             "live": True,
             "cards": [
                 {
-                    "id": "S2-002b",
-                    "stage": "stage2b",
-                    "tag": "Breakthrough · 5k",
+                    "id": "S2-003a",
+                    "stage": "stage2c",
+                    "tag": "Flagship · Running",
                     "tag_cls": "ok",
-                    "title": "Frozen Iter-2 + 100% Masked Text→Image",
-                    "purpose": "Eliminates the 15%-visible shortcut: OOD Flickr48 T→I AUROC jumps 0.497 → 0.707, MONET48 0.609 → 0.900, corr(T→I,I→T) hits 0.723/0.547, and runs 31% faster.",
-                    "chips": [f"5k MONET {t100_m}", f"OOD T→I {t100_fl}", "COCO 90.5% CLIP"],
-                    "prov": "41600056 · jqcsnwf2 · andrena/sbg7",
+                    "title": "Online EMA + LeT + Scale-Matched 100% T→I + Bidir Rerank",
+                    "purpose": "Combines single-stage Online EMA+LeT (0.2061 MONET) with 100%-masked T→I (0.918/0.723 AUROC), adaptive match_i2t PMI scale fix, mar_t2i_every=2, and online bidirectional reranking.",
+                    "chips": ["16.6 GB", "2.20 s/step", "30% faster"],
+                    "prov": "41750726 · andrena/sbg21 · RDR-009",
                 },
                 {
-                    "id": "S2-002d",
-                    "stage": "stage2b",
-                    "tag": "Breakthrough · 5k",
-                    "tag_cls": "ok",
-                    "title": "Online EMA + LeT (Single-Stage From Scratch)",
-                    "purpose": "Matches Frozen Iter-2 at step 5k (0.0801 vs 0.0802, +50.8% vs pixel Iter-1) with zero frozen teacher; Flickr rerank already exceeds Base CLIP at 5k.",
-                    "chips": [f"5k MONET {ema_m}", f"Flickr RR {ema_fr}"],
-                    "prov": "41600058 · 2ah70bvk · andrena/sbg13",
-                },
-                {
-                    "id": "S2-002a",
-                    "stage": "stage2b",
-                    "tag": "Running · 5k",
+                    "id": "S2-003b",
+                    "stage": "stage2c",
+                    "tag": "Pure Gen · Running",
                     "tag_cls": "run",
-                    "title": "Frozen Iter-3 Hybrid LeT (Bootstrapped From Iter-2)",
-                    "purpose": "Tests whether a third self-bootstrapped cycle compounds representation gains beyond Frozen Iter-2; holds strongest slow bank (0.407) and RankMe (25.6).",
-                    "chips": [f"5k MONET {i3_m}", f"Slow bank {i3_bk}"],
-                    "prov": "41600055 · x2ucu8tx · andrena/sbg23",
+                    "title": "Online JEM (Zero Pixel Anchor) + Scale-Matched 100% T→I",
+                    "purpose": "Pure generative single-stage synthesis (K=4096 InfoMax + spatial cosine reg, zero pixel anchor) upgraded with scale-matched 100%-masked T→I and online bidirectional reranking.",
+                    "chips": ["18.6 GB", "2.28 s/step", "Zero pixel loss"],
+                    "prov": "41750727 · andrena/sbg20 · RDR-009",
                 },
                 {
-                    "id": "S2-002e",
-                    "stage": "stage2b",
-                    "tag": "Running · 5k",
-                    "tag_cls": "run",
-                    "title": "Online JEM Categorical Head (Single-Stage, No Pixel Anchor)",
-                    "purpose": "Pure generative single-stage baseline (K=4096 InfoMax + spatial cosine reg, arXiv:2610.10013): +35.6% over pixel Iter-1, RankMe > CLIP, zero collapse.",
-                    "chips": [f"5k MONET {jem_m}", f"RankMe {jem_rk}"],
-                    "prov": "41600059 · lb7ue1ss · andrena/sbg20",
-                },
-                {
-                    "id": "S2-002c",
-                    "stage": "stage2b",
-                    "tag": "Negative Signal · 5k",
-                    "tag_cls": "warn",
-                    "title": "Frozen Iter-2 + In-Batch MI Token Weighting",
-                    "purpose": "Upweights high-visual-variance text tokens during fast distillation; currently trails unweighted Iter-2 by 1.1 pts due to noisy early weights before G_T converges.",
-                    "chips": [f"5k MONET {miw_m}", "Lag 9.6 pts"],
-                    "prov": "41600057 · foi17dro · andrena/sbg18",
-                },
-                {
-                    "id": "S2-002f",
-                    "stage": "stage2b",
-                    "tag": "Running · <5k",
-                    "tag_cls": "run",
-                    "title": "From-Scratch Unified LeT + Decoupled Fast Student",
-                    "purpose": "Single unified multimodal causal LeT generator predicting continuous image patches and BPE tokens, supervising a decoupled fast dual-encoder student.",
-                    "chips": [f"5k MONET {uni_m}" if d_uni_5 else "Approaching step 5k"],
-                    "prov": "41600060 · llz1hnf0 · andrena/sbg20",
+                    "id": "S2-003c",
+                    "stage": "stage2c",
+                    "tag": "Control · Running",
+                    "tag_cls": "acc",
+                    "title": "Matched CoCa + EMA-LeT Discriminative Control",
+                    "purpose": "Identical 768d×12L encoders, Online EMA+LeT visual SSL, 100%-masked T→I, and AR captioner — swapping ONLY explicit bidirectional PMI factorization for InfoNCE.",
+                    "chips": ["13.7 GB", "1.48 s/step", "Isolates PMI"],
+                    "prov": "41750728 · andrena/sbg11 · RDR-009",
                 },
                 {
                     "id": "S1-008b",
                     "stage": "scaling",
-                    "tag": "Running · 5k",
+                    "tag": "Running · 20k/25k",
                     "tag_cls": "run",
                     "title": "Large Iter-1 (Pixel MAR + Discrete AR, 4th Scaling Point)",
-                    "purpose": "Completes the 4-point Tiny / Small / Base / Large model-size scaling ladder on matched 25k 100% original web alt-text MONET streams.",
-                    "chips": [f"5k MONET {l5_m}", f"Flickr RR {l5_fr}"],
+                    "purpose": "Final ~6h to complete the 4-point Tiny / Small / Base / Large model-size scaling ladder; beats Base @ 20k across every benchmark (+21.1% COCO vs CLIP +15.3%).",
+                    "chips": [f"20k MONET {l20_m}", f"COCO {l20_co}"],
                     "prov": "41481668 · xeyku4gr · sae/rdg10",
                 },
             ],
@@ -332,6 +266,16 @@ def _build_kanban_data(
             "subtitle": "Completed execution awaiting researcher sign-off",
             "accent": C_RR,
             "cards": [
+                {
+                    "id": "S2-002",
+                    "stage": "stage2b",
+                    "tag": "Breakthrough · 25k",
+                    "tag_cls": "ok",
+                    "title": "Stage 2b Six-Way Base Suite (5/6 Done 25k + Unified Canceled @15k)",
+                    "purpose": "Online EMA+LeT from scratch beat Frozen Iter-2 everywhere at half the compute (0.2061 MONET, 0.1149 Flickr RR = 111.3% CLIP, 0.310 slow FL160). Frozen Iter-3 beat CLIP on BOTH MONET RR (0.2699) and Flickr RR (0.1183). Online JEM hit 0.1921 with zero pixel anchor. 100% T→I hit 0.918/0.723 AUROC & exposed the 38-nat scale bug; MI Weight & Unified LeT confirmed negative.",
+                    "chips": ["EMA+LeT 0.2061", "Iter-3 RR 0.2699", "T→I 0.918/0.723"],
+                    "prov": "41600055–60 · RDR-008 · stage2b-let-jem-base",
+                },
                 {
                     "id": "S2-001",
                     "stage": "stage2",
@@ -630,20 +574,20 @@ def _svg_base25k_grouped_bars(d_clip: dict, d_i1: dict, d_arm1: dict, d_arm2: di
     return "\n".join(parts)
 
 
-def _svg_step5k_breakthroughs(d_clip5: dict, d_i1_5: dict, d_a1_5: dict, d_i3_5: dict, d_t100_5: dict, d_ema_5: dict, d_jem_5: dict, d_miw_5: dict) -> str:
-    """Figure 3: Dual-panel Step-5k Breakthroughs (PLAP palette)."""
-    W, H = 960, 315
-    parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" class="fig-svg" role="img" aria-label="Step 5k Breakthroughs">']
+def _svg_stage2b_25k_breakthroughs(d_clip: dict, d_i1: dict, d_a1: dict, d_i3: dict, d_t100: dict, d_ema: dict, d_jem: dict, d_miw: dict) -> str:
+    """Figure 3: Dual-panel Completed Base 25k Stage 2b Breakthroughs (PLAP palette)."""
+    W, H = 960, 320
+    parts = [f'<svg viewBox="0 0 {W} {H}" width="100%" class="fig-svg" role="img" aria-label="Stage 2b Completed 25k Breakthroughs">']
 
-    # Panel A: 85% -> 100% Masked T->I
-    parts.append(f'<rect x="6" y="6" width="450" height="302" rx="4" fill="#ffffff" stroke="{C_HAIR}"/>')
-    parts.append(f'<text x="22" y="28" font-size="11.8" font-weight="600" fill="{C_INK}">A. 100%-Masked Text&#x2192;Image Shatters OOD Chance Wall (Step 5k)</text>')
+    # Panel A: 85% -> 100% Masked T->I at 25k
+    parts.append(f'<rect x="6" y="6" width="450" height="306" rx="4" fill="#ffffff" stroke="{C_HAIR}"/>')
+    parts.append(f'<text x="22" y="28" font-size="11.6" font-weight="600" fill="{C_INK}">A. 100%-Masked Text&#x2192;Image Shatters OOD Chance Wall (25k)</text>')
 
     a_rows = [
-        ("T&#x2192;I AUROC (MONET48)", _g(d_a1_5, "slow_mar_t2i/monet_heldout_48/auroc") or 0, _g(d_t100_5, "slow_mar_t2i/monet_heldout_48/auroc") or 0),
-        ("T&#x2192;I AUROC (OOD Flickr48)", _g(d_a1_5, "slow_mar_t2i/flickr30k_48/auroc") or 0, _g(d_t100_5, "slow_mar_t2i/flickr30k_48/auroc") or 0),
-        ("corr(T&#x2192;I, I&#x2192;T) MONET", _g(d_a1_5, "diag/corr_mar_vs_ar/monet_heldout") or 0, _g(d_t100_5, "diag/corr_mar_vs_ar/monet_heldout") or 0),
-        ("corr(T&#x2192;I, I&#x2192;T) OOD Flickr", _g(d_a1_5, "diag/corr_mar_vs_ar/flickr30k") or 0, _g(d_t100_5, "diag/corr_mar_vs_ar/flickr30k") or 0),
+        ("T&#x2192;I AUROC (MONET48)", _g(d_a1, "slow_mar_t2i/monet_heldout_48/auroc") or 0, _g(d_t100, "slow_mar_t2i/monet_heldout_48/auroc") or 0),
+        ("T&#x2192;I AUROC (OOD Flickr48)", _g(d_a1, "slow_mar_t2i/flickr30k_48/auroc") or 0, _g(d_t100, "slow_mar_t2i/flickr30k_48/auroc") or 0),
+        ("corr(T&#x2192;I, I&#x2192;T) MONET", _g(d_a1, "diag/corr_mar_vs_ar/monet_heldout") or 0, _g(d_t100, "diag/corr_mar_vs_ar/monet_heldout") or 0),
+        ("corr(T&#x2192;I, I&#x2192;T) OOD Flickr", _g(d_a1, "diag/corr_mar_vs_ar/flickr30k") or 0, _g(d_t100, "diag/corr_mar_vs_ar/flickr30k") or 0),
     ]
     ax0, ax1 = 178, 422
 
@@ -653,16 +597,16 @@ def _svg_step5k_breakthroughs(d_clip5: dict, d_i1_5: dict, d_a1_5: dict, d_i3_5:
     parts.append(f'<circle cx="26" cy="48" r="4.5" fill="{C_CON}"/>')
     parts.append(f'<text x="36" y="51.5" font-size="10" fill="{C_MUTE}">85% masked (15% visible shortcut)</text>')
     parts.append(f'<circle cx="222" cy="48" r="4.5" fill="{C_RR}"/>')
-    parts.append(f'<text x="232" y="51.5" font-size="10" font-weight="600" fill="{C_RR}">100% masked (text-only, 31% faster)</text>')
+    parts.append(f'<text x="232" y="51.5" font-size="10" font-weight="600" fill="{C_RR}">100% masked (4&#x00D7; T&#x2192;I mR, 30% faster)</text>')
 
     for tv in (0.0, 0.25, 0.50, 0.75, 1.0):
         tx = ax(tv)
-        parts.append(f'<line x1="{tx:.1f}" y1="66" x2="{tx:.1f}" y2="274" stroke="{C_HAIR}" stroke-width="0.9"/>')
-        parts.append(f'<text x="{tx:.1f}" y="291" text-anchor="middle" font-size="9.5" font-family="IBM Plex Mono,monospace" fill="{C_MUTE}">{tv:.2f}</text>')
-    parts.append(f'<line x1="{ax(0.5):.1f}" y1="66" x2="{ax(0.5):.1f}" y2="274" stroke="{C_CON}" stroke-width="1.2" stroke-dasharray="3,3"/>')
+        parts.append(f'<line x1="{tx:.1f}" y1="66" x2="{tx:.1f}" y2="278" stroke="{C_HAIR}" stroke-width="0.9"/>')
+        parts.append(f'<text x="{tx:.1f}" y="295" text-anchor="middle" font-size="9.5" font-family="IBM Plex Mono,monospace" fill="{C_MUTE}">{tv:.2f}</text>')
+    parts.append(f'<line x1="{ax(0.5):.1f}" y1="66" x2="{ax(0.5):.1f}" y2="278" stroke="{C_CON}" stroke-width="1.2" stroke-dasharray="3,3"/>')
 
     for i, (lbl, v85, v100) in enumerate(a_rows):
-        cy = 96 + i * 50
+        cy = 96 + i * 51
         parts.append(f'<text x="{ax0 - 10}" y="{cy + 4}" text-anchor="end" font-size="10.2" fill="{C_INK}">{lbl}</text>')
         parts.append(f'<line x1="{ax(v85):.1f}" y1="{cy}" x2="{ax(v100):.1f}" y2="{cy}" stroke="{C_RR}" stroke-width="2.5"/>')
         parts.append(f'<circle cx="{ax(v85):.1f}" cy="{cy}" r="4.8" fill="{C_CON}"/>')
@@ -670,37 +614,37 @@ def _svg_step5k_breakthroughs(d_clip5: dict, d_i1_5: dict, d_a1_5: dict, d_i3_5:
         parts.append(f'<text x="{ax(v85):.1f}" y="{cy - 9}" text-anchor="middle" font-size="9" font-family="IBM Plex Mono,monospace" fill="{C_MUTE}">{v85:.3f}</text>')
         parts.append(f'<text x="{ax(v100):.1f}" y="{cy - 9}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="IBM Plex Mono,monospace" fill="{C_RR}">{v100:.3f}</text>')
 
-    # Panel B: Step-5k MONET Fast Retrieval
-    parts.append(f'<rect x="468" y="6" width="486" height="302" rx="4" fill="#ffffff" stroke="{C_HAIR}"/>')
-    parts.append(f'<text x="484" y="28" font-size="11.8" font-weight="600" fill="{C_INK}">B. Single-Stage Online Methods Match Frozen Iter-2 (Step 5k MONET)</text>')
+    # Panel B: Completed 25k MONET Fast Retrieval
+    parts.append(f'<rect x="468" y="6" width="486" height="306" rx="4" fill="#ffffff" stroke="{C_HAIR}"/>')
+    parts.append(f'<text x="484" y="28" font-size="11.6" font-weight="600" fill="{C_INK}">B. Single-Stage Online EMA+LeT Beats Frozen Iter-2 (Base 25k)</text>')
 
     b_rows = [
-        ("Iter-2 + 100% T&#x2192;I", _g(d_t100_5, "fast_native/monet_heldout/mR") or 0, C_RR),
-        ("Frozen Iter-3 (Arm 1)", _g(d_i3_5, "fast_native/monet_heldout/mR") or 0, C_LIK),
-        ("Frozen Iter-2 (Arm 1)", _g(d_a1_5, "fast_native/monet_heldout/mR") or 0, "#5c9ce6"),
-        ("Online EMA+LeT (scratch)", _g(d_ema_5, "fast_native/monet_heldout/mR") or 0, C_REP),
-        ("Online JEM (scratch)", _g(d_jem_5, "fast_native/monet_heldout/mR") or 0, "#4ca96c"),
-        ("Iter-2 + MI Weighting", _g(d_miw_5, "fast_native/monet_heldout/mR") or 0, "#b45309"),
-        ("Base Iter-1 (pixel MAR)", _g(d_i1_5, "fast_native/monet_heldout/mR") or 0, C_LIK2),
+        ("Frozen Iter-3 (Arm 1)", _g(d_i3, "fast_native/monet_heldout/mR") or 0, C_LIK),
+        ("Online EMA+LeT (scratch)", _g(d_ema, "fast_native/monet_heldout/mR") or 0, C_REP),
+        ("Frozen Iter-2 (Arm 1)", _g(d_a1, "fast_native/monet_heldout/mR") or 0, "#5c9ce6"),
+        ("Online JEM (scratch)", _g(d_jem, "fast_native/monet_heldout/mR") or 0, "#4ca96c"),
+        ("Iter-2 + 100% T&#x2192;I (unscaled)", _g(d_t100, "fast_native/monet_heldout/mR") or 0, C_RR),
+        ("Iter-2 + MI Weighting", _g(d_miw, "fast_native/monet_heldout/mR") or 0, "#b45309"),
+        ("Base Iter-1 (pixel MAR)", _g(d_i1, "fast_native/monet_heldout/mR") or 0, C_LIK2),
     ]
-    bx0, bx1 = 638, 916
-    bmax = 0.115
+    bx0, bx1 = 648, 916
+    bmax = 0.285
 
     def bx(v: float) -> float:
         return bx0 + (bx1 - bx0) * (v / bmax)
 
-    for tv in (0.0, 0.025, 0.05, 0.075, 0.10):
+    for tv in (0.0, 0.05, 0.10, 0.15, 0.20, 0.25):
         tx = bx(tv)
-        parts.append(f'<line x1="{tx:.1f}" y1="52" x2="{tx:.1f}" y2="274" stroke="{C_HAIR}" stroke-width="0.9"/>')
-        parts.append(f'<text x="{tx:.1f}" y="291" text-anchor="middle" font-size="9.5" font-family="IBM Plex Mono,monospace" fill="{C_MUTE}">{tv:.3f}</text>')
+        parts.append(f'<line x1="{tx:.1f}" y1="52" x2="{tx:.1f}" y2="278" stroke="{C_HAIR}" stroke-width="0.9"/>')
+        parts.append(f'<text x="{tx:.1f}" y="295" text-anchor="middle" font-size="9.5" font-family="IBM Plex Mono,monospace" fill="{C_MUTE}">{tv:.2f}</text>')
 
-    clip5 = _g(d_clip5, "fast_native/monet_heldout/mR") or 0.1042
-    parts.append(f'<line x1="{bx(clip5):.1f}" y1="52" x2="{bx(clip5):.1f}" y2="274" stroke="{C_CON}" stroke-width="1.6" stroke-dasharray="4,3"/>')
-    parts.append(f'<text x="{bx(clip5) - 4:.1f}" y="46" text-anchor="end" font-size="9.5" font-weight="600" fill="{C_CON}">Base CLIP ({clip5:.4f})</text>')
+    clip25 = _g(d_clip, "fast_native/monet_heldout/mR") or 0.2691
+    parts.append(f'<line x1="{bx(clip25):.1f}" y1="52" x2="{bx(clip25):.1f}" y2="278" stroke="{C_CON}" stroke-width="1.6" stroke-dasharray="4,3"/>')
+    parts.append(f'<text x="{bx(clip25) - 4:.1f}" y="46" text-anchor="end" font-size="9.5" font-weight="600" fill="{C_CON}">Base CLIP ({clip25:.4f})</text>')
 
     for i, (lbl, val, col) in enumerate(b_rows):
         cy = 68 + i * 30
-        parts.append(f'<text x="{bx0 - 10}" y="{cy + 4}" text-anchor="end" font-size="10.2" fill="{C_INK}">{lbl}</text>')
+        parts.append(f'<text x="{bx0 - 10}" y="{cy + 4}" text-anchor="end" font-size="10.0" fill="{C_INK}">{lbl}</text>')
         parts.append(f'<rect x="{bx0}" y="{cy - 8}" width="{max(1.0, bx(val) - bx0):.1f}" height="16" rx="2" fill="{col}"/>')
         parts.append(f'<text x="{bx(val) + 5:.1f}" y="{cy + 3.5}" font-size="9.5" font-weight="600" font-family="IBM Plex Mono,monospace" fill="{col}">{val:.4f}</text>')
 
@@ -805,18 +749,15 @@ def _svg_scaling_curve(clip_sz: dict[str, dict], iter1_sz: dict[str, dict]) -> s
 
 def _svg_learning_curves(trajs: dict[str, list[tuple[int, dict[str, float]]]]) -> str:
     """Figure 5: Live 0->25k learning curves in PLAP palette."""
-    W, H = 960, 292
+    W, H = 960, 300
     styles = [
         ("Base CLIP", C_CON, "5,3", 1.8),
-        ("Iter-2 Hybrid LeT", C_LIK, "", 2.4),
-        ("Iter-2 Bidir LeT", C_YES, "", 1.8),
-        ("Base Iter-1 (pixel)", C_LIK2, "", 1.8),
-        ("Iter-2 Flow Control", "#b91c1c", "2,2", 1.5),
-    ]
-    markers_5k = [
-        ("Iter-2 + 100% T→I", C_RR),
-        ("Online EMA+LeT", C_REP),
-        ("Online JEM", "#b45309"),
+        ("Iter-3 Hybrid LeT", C_LIK, "", 2.3),
+        ("Online EMA+LeT", C_REP, "", 2.4),
+        ("Iter-2 Hybrid LeT", "#60a5fa", "4,2", 1.7),
+        ("Online JEM", "#4ca96c", "3,2", 1.7),
+        ("Iter-2 + 100% T→I", C_RR, "", 1.7),
+        ("Base Iter-1 (pixel)", C_LIK2, "", 1.5),
     ]
     panels = [
         ("A. MONET Held-Out Fast Retrieval (0 → 25k Steps)", "fast_native/monet_heldout/mR", 0.28, 6),
@@ -852,20 +793,12 @@ def _svg_learning_curves(trajs: dict[str, list[tuple[int, dict[str, float]]]]) -
                 lx, ly = pts[-1]
                 parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3.5" fill="{col}"/>')
 
-        for mname, col in markers_5k:
-            for st, d in trajs.get(mname, []):
-                if st == 5000 and _g(d, key) is not None:
-                    mx, my = sx(st), sy(_g(d, key) or 0.0)
-                    parts.append(f'<circle cx="{mx:.1f}" cy="{my:.1f}" r="4.6" fill="{col}" stroke="#ffffff" stroke-width="1.3"/>')
-
-    lx = 16
+    lx = 12
     for name, col, dash, _ in styles:
         da = f' stroke-dasharray="{dash}"' if dash else ""
-        parts.append(f'<line x1="{lx}" y1="278" x2="{lx + 18}" y2="278" stroke="{col}" stroke-width="2.2"{da}/>')
-        parts.append(f'<text x="{lx + 23}" y="281.5" font-size="9.5" fill="{C_INK}">{_esc(name)}</text>')
-        lx += len(name) * 6.0 + 36
-    parts.append(f'<circle cx="700" cy="278" r="4" fill="{C_REP}" stroke="#fff" stroke-width="1"/>')
-    parts.append(f'<text x="709" y="281.5" font-size="9.5" fill="{C_INK}">Active 5k markers (100% T&#x2192;I, Online EMA+LeT, JEM)</text>')
+        parts.append(f'<line x1="{lx}" y1="282" x2="{lx + 16}" y2="282" stroke="{col}" stroke-width="2.2"{da}/>')
+        parts.append(f'<text x="{lx + 21}" y="285.5" font-size="9.2" fill="{C_INK}">{_esc(name)}</text>')
+        lx += len(name) * 5.7 + 34
     parts.append("</svg>")
     return "\n".join(parts)
 
@@ -932,17 +865,14 @@ def build():
     d_arm2 = _load_eval("stage2_iter2/iter2_let_bidir-vitb-b128-25k-41493603", 25000)
     d_arm3 = _load_eval("stage2_iter2/iter2_flow_img_ar_txt-vitb-b128-25k-41493604", 25000)
 
-    # Step-5000 snapshots
-    d_clip_5 = _load_eval("stage1/clip-vitb-b128-25k-40693696", 5000)
-    d_i1_5 = _load_eval("stage1/mrepr_bidir_s1c-vitb-b128-25k-41219166", 5000)
-    d_i1_l5 = _load_eval("stage1/mrepr_bidir_s1c-vitl-b128-25k-41481668", 5000)
-    d_a1_5 = _load_eval("stage2_iter2/iter2_let_img_ar_txt-vitb-b128-25k-41493602", 5000)
-    d_i3_5 = _load_eval("stage2b/iter3_let_img_ar_txt-vitb-b128-25k-41600055", 5000)
-    d_t100_5 = _load_eval("stage2b/iter2_let_img_t2i100_ar_txt-vitb-b128-25k-41600056", 5000)
-    d_miw_5 = _load_eval("stage2b/iter2_let_img_miw_ar_txt-vitb-b128-25k-41600057", 5000)
-    d_ema_5 = _load_eval("stage2b/online_ema_let_ar_txt-vitb-b128-25k-41600058", 5000)
-    d_jem_5 = _load_eval("stage2b/online_jem_ar_txt-vitb-b128-25k-41600059", 5000)
-    d_uni_5 = _load_eval("stage2b/unified_let_decoupled-vitb-b128-25k-41600060", 5000)
+    # Completed Stage 2b 25k snapshots + Large@20k & Unified@15k
+    d_i1_l20 = _load_eval("stage1/mrepr_bidir_s1c-vitl-b128-25k-41481668", 20000)
+    d_i3_25 = _load_eval("stage2b/iter3_let_img_ar_txt-vitb-b128-25k-41600055", 25000)
+    d_t100_25 = _load_eval("stage2b/iter2_let_img_t2i100_ar_txt-vitb-b128-25k-41600056", 25000)
+    d_miw_25 = _load_eval("stage2b/iter2_let_img_miw_ar_txt-vitb-b128-25k-41600057", 25000)
+    d_ema_25 = _load_eval("stage2b/online_ema_let_ar_txt-vitb-b128-25k-41600058", 25000)
+    d_jem_25 = _load_eval("stage2b/online_jem_ar_txt-vitb-b128-25k-41600059", 25000)
+    d_uni_15 = _load_eval("stage2b/unified_let_decoupled-vitb-b128-25k-41600060", 15000)
 
     # Scaling ladder 25k JSONs
     clip_sz = {
@@ -963,8 +893,7 @@ def build():
         "Base CLIP": _load_trajectory("stage1/clip-vitb-b128-25k-40693696"),
         "Base Iter-1 (pixel)": _load_trajectory("stage1/mrepr_bidir_s1c-vitb-b128-25k-41219166"),
         "Iter-2 Hybrid LeT": _load_trajectory("stage2_iter2/iter2_let_img_ar_txt-vitb-b128-25k-41493602"),
-        "Iter-2 Bidir LeT": _load_trajectory("stage2_iter2/iter2_let_bidir-vitb-b128-25k-41493603"),
-        "Iter-2 Flow Control": _load_trajectory("stage2_iter2/iter2_flow_img_ar_txt-vitb-b128-25k-41493604"),
+        "Iter-3 Hybrid LeT": _load_trajectory("stage2b/iter3_let_img_ar_txt-vitb-b128-25k-41600055"),
         "Iter-2 + 100% T→I": _load_trajectory("stage2b/iter2_let_img_t2i100_ar_txt-vitb-b128-25k-41600056"),
         "Online EMA+LeT": _load_trajectory("stage2b/online_ema_let_ar_txt-vitb-b128-25k-41600058"),
         "Online JEM": _load_trajectory("stage2b/online_jem_ar_txt-vitb-b128-25k-41600059"),
@@ -973,7 +902,7 @@ def build():
     ledger_md = (DOCS / "LEDGER.md").read_text()
     decisions_md = (DOCS / "DECISIONS.md").read_text()
     rdrs = _parse_rdrs(decisions_md)
-    kb_cols = _build_kanban_data(d_t100_5, d_ema_5, d_i3_5, d_jem_5, d_miw_5, d_uni_5, d_i1_l5)
+    kb_cols = _build_kanban_data(d_i1_l20)
     n_backlog = len(kb_cols[0]["cards"])
     n_running = len(kb_cols[1]["cards"])
     n_review = len(kb_cols[2]["cards"])
@@ -998,12 +927,12 @@ def build():
         <figcaption><b>Figure 1.</b> Exact-nat bidirectional PMI architecture. Text→Image predicts standardized visual patch latents (LeT vMF mixture or JEM categorical head) while Image→Text predicts exact discrete BPE tokens; leave-one-out in-batch log-mean-exp calibrates both priors at zero extra FLOPs.</figcaption>
       </figure>
       <div class="sl-grid">
-        <div class="sl-stat"><div class="n" style="color:{C_RR}">110.8%</div><div class="l">of Base CLIP on zero-shot Flickr30K via top-20 reranking (0.1143 vs 0.1032)</div></div>
-        <div class="sl-stat"><div class="n" style="color:{C_LIK}">0.707</div><div class="l">OOD Flickr48 Text→Image AUROC at step 5k with 100% masking (up from 0.497)</div></div>
-        <div class="sl-stat"><div class="n" style="color:{C_REP}">+50.8%</div><div class="l">Single-stage Online EMA+LeT jump over pixel-MAR Iter-1 at step 5k (no frozen teacher)</div></div>
-        <div class="sl-stat"><div class="n" style="color:{C_YES}">0.723</div><div class="l">Cross-directional Spearman corr(T→I, I→T) on MONET at step 5k</div></div>
+        <div class="sl-stat"><div class="n" style="color:{C_REP}">0.2061</div><div class="l">Single-stage Online EMA+LeT beats two-stage Frozen Iter-2 (0.2013) at half compute</div></div>
+        <div class="sl-stat"><div class="n" style="color:{C_RR}">114.6%</div><div class="l">of Base CLIP on Flickr30K rerank (Iter-3 0.1183; Online EMA+LeT 0.1149 = 111.3%)</div></div>
+        <div class="sl-stat"><div class="n" style="color:{C_LIK}">0.918 / 0.723</div><div class="l">25k T→I AUROC (MONET48 / OOD Flickr48) with 100% masking (4× higher mR)</div></div>
+        <div class="sl-stat"><div class="n" style="color:{C_YES}">0.2699</div><div class="l">MONET rerank on Iter-3 matches/beats Base CLIP (0.2691); Online EMA+LeT hits 0.2612</div></div>
       </div>
-      <div class="sl-foot"><span>Active batch: 6 Base Stage 2b runs + Large Iter-1 running toward 25k</span><span>Provenance: src/models/mrepr.py · RDR-007, RDR-008</span></div>
+      <div class="sl-foot"><span>Active Stage 2c batch: Online EMA+LeT+100% T→I, Online JEM+100% T→I, Matched CoCa control + Large Iter-1</span><span>Provenance: src/models/mrepr.py · RDR-007–009</span></div>
     </section>
 
     <section class="slide" data-slide="2">
@@ -1018,14 +947,14 @@ def build():
     </section>
 
     <section class="slide" data-slide="3">
-      <p class="sl-kicker">Slide 3 · Live Stage 2b Step-5,000 Breakthroughs</p>
-      <h2>100%-masked Text→Image shatters OOD chance; Online EMA+LeT matches Frozen Iter-2 from scratch</h2>
-      <p class="sl-claim">Masking 100% of image patches during Text→Image kills the 15% visible-patch global-context shortcut (+21 pts OOD Flickr48 AUROC, 31% faster). Independently, single-stage Online EMA+LeT ties Frozen Iter-2 at step 5k with zero frozen teacher <span class="mtag pre">Preliminary · Step 5k</span>.</p>
+      <p class="sl-kicker">Slide 3 · Completed Stage 2b Base 25k Breakthroughs</p>
+      <h2>Single-stage Online EMA+LeT beats Frozen Iter-2 everywhere; 100% T→I shatters OOD chance</h2>
+      <p class="sl-claim">Online EMA+LeT from scratch (0.2061 MONET, 0.0875 Flickr / 0.1149 RR = 111.3% CLIP, 0.310 slow FL160) beats two-stage Frozen Iter-2 at half compute, eliminating multi-cycle bootstrapping. Meanwhile, 100%-masked T→I hits 0.918/0.723 AUROC (4× mR) and exposed a 38-nat scale mismatch now fixed in Stage 2c <span class="mtag ver">Verified (Base 25k)</span>.</p>
       <figure class="fig">
-        {_svg_step5k_breakthroughs(d_clip_5 or {}, d_i1_5 or {}, d_a1_5 or {}, d_i3_5 or {}, d_t100_5 or {}, d_ema_5 or {}, d_jem_5 or {}, d_miw_5 or {})}
-        <figcaption><b>Figure 3.</b> Live step-5,000 comparison (20% of 25k). Panel A isolates changing Text→Image masking from 85% to 100% on identical frozen latents. Panel B shows Online EMA+LeT (0.0801) tying Frozen Iter-2 (0.0802) and Online JEM (0.0720) training cleanly without collapse.</figcaption>
+        {_svg_stage2b_25k_breakthroughs(d_clip_b or {}, d_i1_b or {}, d_arm1 or {}, d_i3_25 or {}, d_t100_25 or {}, d_ema_25 or {}, d_jem_25 or {}, d_miw_25 or {})}
+        <figcaption><b>Figure 3.</b> Completed Stage 2b Base 25k results. Panel A shows 100% masking breaking the OOD T→I chance wall (0.513 → 0.723 AUROC, corr 0.103 → 0.546). Panel B shows single-stage Online EMA+LeT (0.2061) beating Frozen Iter-2 (0.2013) and Online JEM (0.1921) training cleanly with zero pixel anchor.</figcaption>
       </figure>
-      <div class="sl-foot"><span>Stacking Online EMA+LeT (or JEM) + 100%-masked T→I + bidirectional reranking is queued right after 25k completes</span><span>Provenance: jobs 41600055–41600060 · W&amp;B stage2b-let-jem-base</span></div>
+      <div class="sl-foot"><span>Stage 2c (running now): Online EMA+LeT &amp; Online JEM + scale-matched 100% T→I + bidir rerank vs matched CoCa control</span><span>Provenance: jobs 41600055–41600060 · RDR-008, RDR-009</span></div>
     </section>
 
     <section class="slide" data-slide="4">
@@ -1130,11 +1059,19 @@ def build():
             ],
         ),
         (
-            "Unwarmed In-Batch MI Token Weighting (Step 5k)",
+            "Unscaled 100%-Masked T→I (sqrt(196) Scale Clash)",
             [
-                "<b>Tried:</b> Weighting text tokens by cross-image log-probability variance from step 0.",
-                "<b>Failed:</b> Opened a 9.6-pt fast lag at step 5k (0.0688 vs 0.0802) due to noisy early variance weights before G_T converges.",
-                "<b>Lesson:</b> Only revisit token weighting with a delayed warmup schedule—or avoid complexity if 100%-masked T→I suffices.",
+                "<b>Tried:</b> Multiplying 100%-masked per-patch PMI (+1.25 / −1.45 nats) by √196 = 14.0 (41600056, 25k).",
+                "<b>Failed:</b> Inflated <code>pmi_t2i</code> to +17.5 / −20.3 nats (~10× wider than I→T), spiking <code>SymKL(τ=0.35)</code> into a one-hot target and opening a 7.0-pt fast lag (0.1886 vs 0.2013) despite stronger slow MH160 (0.589).",
+                "<b>Lesson:</b> Adaptive std-matching (<code>t2i_pmi_scale_mode=\"match_i2t\"</code>) aligns both directions in the exact same nat regime (deployed in Stage 2c).",
+            ],
+        ),
+        (
+            "In-Batch MI Token Weighting & Unified LeT (Confirmed Negatives)",
+            [
+                "<b>Tried:</b> Variance-based token weighting (41600057, 25k) and From-Scratch Unified LeT on 1L patch projections with a decoupled student (41600060, canceled @ 15k).",
+                "<b>Failed:</b> MI weighting fell −27% (0.1465 MONET, 8.7-pt lag); Unified LeT stalled at 0.0675 @ 15k (RankMe 16.8) due to shallow 1L pixel-patch targets and zero generative gradients into student encoders.",
+                "<b>Lesson:</b> Shared-encoder Online EMA+LeT (or Online JEM) + discrete AR text is vastly stronger, cleaner, and faster.",
             ],
         ),
     ]
@@ -1167,24 +1104,24 @@ def build():
       <p class="tcap"><b>Table D1.</b> Side-by-side comparison of candidate generative PMI formulations on single-stage simplicity, exact-nat likelihood, generative purity, and live Base evidence.</p>
       <div class="scroll">
         <table>
-          <thead><tr><th>Method Family</th><th>Single-Stage</th><th>Exact Zero-MC T→I</th><th>Generative Purity</th><th>Current Evidence (Base)</th><th>Primary Open Risk</th></tr></thead>
+          <thead><tr><th>Method Family</th><th>Single-Stage</th><th>Exact Zero-MC T→I</th><th>Generative Purity</th><th>Current Evidence (Base 25k)</th><th>Primary Open Risk</th></tr></thead>
           <tbody>
-            <tr><td><i class="mk lik2"></i>Pixel-MAR Iter-1</td><td>Yes</td><td>No (16-MC)</td><td>Pure generative</td><td>25k: 0.1458 MONET / 0.0631 Flickr; OOD T→I 0.507</td><td>95% RGB pixel texture nuisance caps SNR</td></tr>
-            <tr><td><i class="mk lik"></i>Frozen Iter-2 / Iter-3 Hybrid LeT</td><td>No (multi-cycle)</td><td>Yes (vMF)</td><td>Self-bootstrapped</td><td>25k: <b>0.2013</b> MONET / <b>0.1143</b> Flickr RR (&gt;CLIP); 5k 100%-mask: <b>0.707 OOD AUROC</b></td><td>2× compute across cycles; needs teacher ckpt</td></tr>
-            <tr class="hi"><td><i class="mk rep"></i><b>Online EMA + LeT (+ 100% T→I)</b></td><td><b>Yes (scratch)</b></td><td><b>Yes (vMF)</b></td><td>High (light pixel anchor)</td><td>5k (85%): <b>0.0801</b> MONET (ties Iter-2!), 0.0531 Flickr RR (&gt;CLIP 5k)</td><td>Needs 25k check + stacking with 100% T→I</td></tr>
-            <tr><td><i class="mk rep"></i>Online JEM Categorical</td><td><b>Yes (scratch)</b></td><td><b>Yes (CE)</b></td><td><b>Highest</b> (no pixel anchor)</td><td>5k: 0.0720 MONET (+36% vs Iter-1), RankMe 23.6 (&gt;CLIP), zero collapse</td><td>Trails EMA+LeT by ~10% at 5k (untuned, 85% mask)</td></tr>
-            <tr><td><i class="mk yes"></i>From-Scratch Unified LeT</td><td><b>Yes (1 backbone)</b></td><td><b>Yes (vMF)</b></td><td>Unified backbone</td><td>Running (approaching 5k); zero shared-backbone tug-of-war</td><td>1L patch target shallower than 12L EMA; 2× params</td></tr>
-            <tr><td><i class="mk con"></i>CoCa + EMA-LeT (Planned Control)</td><td>Yes</td><td>No (InfoNCE)</td><td>Discriminative hybrid</td><td>Queued after current 25k batch</td><td>No bidirectional PMI or off-diagonal geometry</td></tr>
+            <tr><td><i class="mk lik2"></i>Pixel-MAR Iter-1</td><td>Yes</td><td>No (16-MC)</td><td>Pure generative</td><td>0.1458 MONET / 0.0631 Flickr; OOD T→I 0.507</td><td>95% RGB pixel texture nuisance caps SNR</td></tr>
+            <tr><td><i class="mk lik"></i>Frozen Iter-2 / Iter-3 Hybrid LeT</td><td>No (2–3 cycles)</td><td>Yes (vMF)</td><td>Self-bootstrapped</td><td>Iter-3: <b>0.2184</b> MONET / <b>0.2699</b> RR (&gt;CLIP!) / <b>0.1183</b> Flickr RR (+14.6% CLIP)</td><td>2–3× compute across cycles; superseded by Online EMA+LeT</td></tr>
+            <tr class="hi"><td><i class="mk rep"></i><b>Online EMA + LeT (+ 100% T→I)</b></td><td><b>Yes (scratch)</b></td><td><b>Yes (vMF)</b></td><td>High (light pixel anchor)</td><td><b>0.2061</b> MONET (beats Frozen Iter-2!), <b>0.1149</b> Flickr RR (+11.3% CLIP), <b>0.310</b> slow FL160; Stage 2c (+100% T→I) running</td><td>Needs Stage 2c 25k verify + B=1024 scaling vs CLIP &amp; CoCa</td></tr>
+            <tr><td><i class="mk rep"></i>Online JEM (+ 100% T→I)</td><td><b>Yes (scratch)</b></td><td><b>Yes (CE)</b></td><td><b>Highest</b> (no pixel anchor)</td><td><b>0.1921</b> MONET (+31.8% vs Iter-1), RankMe 34.4 (&gt;CLIP), zero collapse; Stage 2c (+100% T→I) running</td><td>Trailed EMA+LeT by 7% at 85% mask; testing 100% T→I now</td></tr>
+            <tr><td><i class="mk con"></i>CoCa + EMA-LeT Control</td><td>Yes (scratch)</td><td>Yes (for rerank)</td><td>Discriminative hybrid</td><td>Running now (Stage 2c, 13.7 GB, 1.48 s/step)</td><td>No explicit PMI factorization or off-diagonal distillation</td></tr>
+            <tr><td><i class="mk err"></i>Unified LeT / MI Weighting</td><td>—</td><td>—</td><td>Ruled out</td><td>Unified LeT 0.0675 @ 15k (canceled); MI Weighting 0.1465 @ 25k</td><td>Confirmed negatives — dropped</td></tr>
           </tbody>
         </table>
       </div>
 
       <details class="dead-ends" open>
-        <summary>What Didn’t Work &amp; Why — 8 Falsified Hypotheses, Bugs &amp; Ruled-Out Variants</summary>
+        <summary>What Didn’t Work &amp; Why — 9 Falsified Hypotheses, Bugs &amp; Ruled-Out Variants</summary>
         <div class="de-grid">{de_html}</div>
       </details>
 
-      <h2 class="sec">2. Research Decision Records (RDR-008 → RDR-001)</h2>
+      <h2 class="sec">2. Research Decision Records (RDR-009 → RDR-001)</h2>
       <div class="rdr-list">{"".join(rdr_cards)}</div>
     </section>
     """
@@ -1213,25 +1150,24 @@ def build():
             f"<td>{_fmt(_g(d,'diag/gt_nats_gain_per_tok'),4)}</td></tr>"
         )
 
-    s5_rows = [
-        ("con", "Base CLIP (baseline)", "iz97jhb4", d_clip_5, False),
-        ("lik2", "Base Iter-1 (pixel MAR)", "41219166 / uuvodm4a", d_i1_5, False),
-        ("lik2", "Large Iter-1 (pixel MAR, running)", "41481668 / xeyku4gr", d_i1_l5, False),
-        ("lik", "Frozen Iter-2 Arm 1 (LeT 85%)", "41493602 / dx2dba4v", d_a1_5, False),
-        ("lik", "Frozen Iter-3 (from Arm 1)", "41600055 / x2ucu8tx", d_i3_5, False),
-        ("rr", "Frozen Iter-2 + 100% Masked T→I", "41600056 / jqcsnwf2", d_t100_5, True),
-        ("err", "Frozen Iter-2 + MI Token Weighting", "41600057 / foi17dro", d_miw_5, False),
-        ("rep", "Online EMA + LeT (from scratch)", "41600058 / 2ah70bvk", d_ema_5, True),
-        ("rep", "Online JEM Categorical (from scratch)", "41600059 / lb7ue1ss", d_jem_5, False),
-        ("yes", "From-Scratch Unified LeT (decoupled)", "41600060 / llz1hnf0", d_uni_5, False),
+    s2b_rows = [
+        ("con", "Base CLIP (baseline, 25k)", "iz97jhb4", d_clip_b, False),
+        ("lik2", "Base Iter-1 Pixel MAR (25k)", "41219166 / uuvodm4a", d_i1_b, False),
+        ("lik", "Frozen Iter-2 Arm 1 (LeT 85%, 25k)", "41493602 / dx2dba4v", d_arm1, False),
+        ("lik", "Frozen Iter-3 Hybrid LeT (25k)", "41600055 / x2ucu8tx", d_i3_25, True),
+        ("rep", "Online EMA + LeT (from scratch, 25k)", "41600058 / 2ah70bvk", d_ema_25, True),
+        ("rep", "Online JEM Categorical (from scratch, 25k)", "41600059 / lb7ue1ss", d_jem_25, False),
+        ("rr", "Frozen Iter-2 + 100% Masked T→I (25k)", "41600056 / jqcsnwf2", d_t100_25, False),
+        ("err", "Frozen Iter-2 + MI Token Weighting (25k)", "41600057 / foi17dro", d_miw_25, False),
+        ("yes", "Unified LeT Decoupled (canceled @15k)", "41600060 / llz1hnf0", d_uni_15, False),
     ]
     t_s5 = []
-    for mk, name, pid, d, hi in s5_rows:
+    for mk, name, pid, d, hi in s2b_rows:
         cls = ' class="hi"' if hi else ""
         t_s5.append(
             f'<tr{cls}><td><i class="mk {mk}"></i><b>{_esc(name)}</b></td><td><code>{_esc(pid)}</code></td>'
             f"<td>{_fmt(_g(d,'fast_native/monet_heldout/mR'))}</td>"
-            f"<td>{_fmt(_g(d,'rerank_uncond_pmi/monet_heldout/mR'))}</td>"
+            f"<td>{_fmt(_g(d,'rerank_content_pmi/monet_heldout/mR'))}</td>"
             f"<td>{_fmt(_g(d,'fast_native/flickr30k/mR'))}</td>"
             f"<td>{_fmt(_g(d,'rerank_content_pmi/flickr30k/mR'))}</td>"
             f"<td>{_fmt(_g(d,'fast_native/coco/mR'))}</td>"
@@ -1308,11 +1244,11 @@ def build():
         </table>
       </div>
 
-      <h2 class="sec">4. Live Stage 2b Base Scoreboard — Step 5,000 Snapshot <span class="mtag pre">Preliminary</span> <span class="mtag run">Running</span></h2>
-      <p class="tcap"><b>Table 2.</b> Matched step-5,000 (20% of 25k) snapshot of the active six-way Stage 2b suite and Large Iter-1 alongside completed Base references. Highlighted rows mark the two step-5k breakthroughs (100%-masked T→I and single-stage Online EMA+LeT).</p>
+      <h2 class="sec">4. Stage 2b Six-Way Base Scoreboard — Completed 25k Results <span class="mtag ver">Verified (5/6 Done 25k)</span></h2>
+      <p class="tcap"><b>Table 2.</b> Full 25k Base comparison (B=128, 3.2M web pairs) across the Stage 2b suite (Unified LeT canceled at 15k). Highlighted rows show Frozen Iter-3 (matches/beats CLIP on both MONET and Flickr rerank) and single-stage Online EMA+LeT (beats Frozen Iter-2 everywhere at half compute).</p>
       <div class="scroll">
         <table>
-          <thead><tr><th>Model (Step 5,000, B=128)</th><th>Job / W&amp;B</th><th>MONET Fast</th><th>MONET RR</th><th>Flickr Fast</th><th>Flickr RR</th><th>COCO Fast</th><th>T→I AUROC (MH/FL)</th><th>corr(T→I,I→T) (MH/FL)</th><th>RankMe (I/T)</th></tr></thead>
+          <thead><tr><th>Model (Base 768d × 12L, 25k)</th><th>Job / W&amp;B</th><th>MONET Fast</th><th>MONET RR (c)</th><th>Flickr Fast</th><th>Flickr RR (c)</th><th>COCO Fast</th><th>T→I AUROC (MH/FL)</th><th>corr(T→I,I→T) (MH/FL)</th><th>RankMe (I/T)</th></tr></thead>
           <tbody>{"".join(t_s5)}</tbody>
         </table>
       </div>
@@ -1325,7 +1261,7 @@ def build():
           <tbody>{"".join(t_sc)}</tbody>
         </table>
       </div>
-      <p class="note">Large Iter-1 (<code>41481668</code>, W&amp;B <code>xeyku4gr</code>) is actively running on <code>sae/rdg10</code> (step-5k MONET 0.0575 vs Base 0.0531; Flickr rerank 0.0379).</p>
+      <p class="note">Large Iter-1 (<code>41481668</code>, W&amp;B <code>xeyku4gr</code>) is actively running on <code>sae/rdg10</code> (step-20k MONET 0.1583 / RR 0.1975 vs Base@20k 0.1383; COCO 0.0338 = +21.1% vs CLIP +15.3%; ~6h left).</p>
 
       <h2 class="sec">6. Complete Experiment Ledger &amp; Provenance</h2>
       <details class="ledger-fold">
@@ -1341,7 +1277,8 @@ def build():
     <div class="kb-bar">
       <div class="kb-filters" role="group" aria-label="Filter cards by stage">
         <button type="button" class="kb-fbtn active" data-stage="all">All</button>
-        <button type="button" class="kb-fbtn" data-stage="stage2b">Active / Stage 2b</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2c">Active / Stage 2c</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2b">Stage 2b</button>
         <button type="button" class="kb-fbtn" data-stage="stage2">Stage 2 Iter-2</button>
         <button type="button" class="kb-fbtn" data-stage="scaling">Scaling</button>
         <button type="button" class="kb-fbtn" data-stage="stage1">Stage 1</button>

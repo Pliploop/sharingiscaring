@@ -654,7 +654,7 @@ class MRePRConfig:
     mar_t_sigma: float = 1.2
     media_target_dim: int | None = None
     media_head_type: str = "flow"  # "flow" (RePR FlowHead), "let" (LeT directional mixture), or "jem" (JEM categorical)
-    t2i_pmi_scale_mode: str = "n_masked"  # "n_masked" or "sqrt_n_masked"
+    t2i_pmi_scale_mode: str = "n_masked"  # "n_masked", "sqrt_n_masked", or "match_i2t"
     t2i_full_mask: bool = False  # 100% mask (0 visible patches) for T->I generation & PMI (eliminates visible-patch shortcut)
     # Text generator G_T
     text_mode: str = "ar"  # "ar" or "mdlm"
@@ -698,6 +698,7 @@ class MRePRConfig:
     w_t2t: float = 0.0
     w_vocab_pmi: float = 0.0  # orthogonal KL-weighted in-batch content VocabPMI loss (combinable with any K!)
     w_inc_i2t: float = 0.0  # RePR bootstrapped incremental cross-modal <R_I(A_I), R_T(t_<=k) - R_T(t_<k)>
+    w_infonce: float = 0.0  # optional InfoNCE contrastive loss (for matched CoCa + EMA-LeT control)
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
@@ -1159,11 +1160,17 @@ class MultimodalRePR(nn.Module):
         losses: dict[str, torch.Tensor] = {}
 
         # 1. Encode full media & full text (also optionally masked view A_I for cross-modal grounding)
-        run_repr = repr_weight_scale > 0.0
+        run_repr = (repr_weight_scale > 0.0) and (
+            cfg.w_i2t > 0 or cfg.w_t2i > 0 or cfg.w_i2i > 0 or cfg.w_vocab_pmi > 0 or cfg.w_inc_i2t > 0
+        )
         r_m = float(torch.empty(()).uniform_(*cfg.media_mask_ratio_cm)) if cfg.media_mask_ratio_cm[1] > 0 else 0.0
         keep_ai = keep_mask(torch.ones((B, N), dtype=torch.bool, device=device), r_m) if r_m > 0 else None
         media_toks_cm, media_valid_cm = self._encode_media_tokens(patches, keep=keep_ai)
-        text_toks = self._encode_text_tokens(text_ids, text_mask) if (run_repr or cfg.w_gen_media > 0) else None
+        text_toks = (
+            self._encode_text_tokens(text_ids, text_mask)
+            if (run_repr or cfg.w_gen_media > 0 or cfg.w_infonce > 0)
+            else None
+        )
 
         # 1b. Optional online anti-collapse regularizers (JEM InfoMax + structural cosine, or variance floor)
         loss_aux_reg = patches.new_zeros(())
@@ -1268,14 +1275,16 @@ class MultimodalRePR(nn.Module):
             loss_gen_media = 0.5 * (loss_mar_uni + loss_mar_cond)
         losses["gen_media"] = loss_gen_media
 
-        # 4. Representation PMI Factorization Losses (R_I, R_T) — completely skipped when repr_weight_scale <= 0!
-        if not run_repr:
+        # 4. Representation PMI Factorization (or matched InfoNCE control) Losses
+        run_infonce = cfg.w_infonce > 0
+        if not run_repr and not run_infonce:
             zero = patches.new_zeros(())
             losses["repr_vocab_pmi"] = zero
             losses["repr_i2t"] = zero
             losses["repr_inc_i2t"] = zero
             losses["repr_t2i"] = zero
             losses["repr_i2i"] = zero
+            losses["infonce"] = zero
             losses["total"] = (
                 cfg.w_gen_text * loss_gen_text
                 + cfg.w_gen_media * loss_gen_media
@@ -1298,6 +1307,34 @@ class MultimodalRePR(nn.Module):
             r_t_sc = F.normalize(r_t, dim=-1) * self.log_repr_scale.exp().clamp(0.5, 50.0).sqrt()
         else:
             r_i_sc, r_t_sc = r_i, r_t
+
+        loss_infonce = patches.new_zeros(())
+        if run_infonce:
+            zm_n = F.normalize(r_i, dim=-1)
+            zt_n = F.normalize(r_t, dim=-1)
+            sc_nce = self.log_repr_scale.exp().clamp(0.5, 100.0)
+            logits_nce = sc_nce * (zm_n.float() @ zt_n.float().T)
+            labels_nce = torch.arange(B, device=device)
+            loss_infonce = 0.5 * (
+                F.cross_entropy(logits_nce, labels_nce) + F.cross_entropy(logits_nce.T, labels_nce)
+            )
+        losses["infonce"] = loss_infonce
+
+        if not run_repr:
+            zero = patches.new_zeros(())
+            losses["repr_vocab_pmi"] = zero
+            losses["repr_i2t"] = zero
+            losses["repr_inc_i2t"] = zero
+            losses["repr_t2i"] = zero
+            losses["repr_i2i"] = zero
+            losses["total"] = (
+                cfg.w_gen_text * loss_gen_text
+                + cfg.w_gen_media * loss_gen_media
+                + cfg.w_pixel_recon * loss_pixel_recon
+                + loss_aux_reg
+                + cfg.w_infonce * loss_infonce
+            )
+            return losses
 
         # 4a-vocab. Orthogonal KL-weighted In-Batch Content VocabPMI (strictly matched pairs, works on boilerplate + large V!)
         loss_vocab_pmi = patches.new_zeros(())
@@ -1396,6 +1433,7 @@ class MultimodalRePR(nn.Module):
 
             # 4a. I -> T full-caption PMI regression / KL distillation
             loss_i2t = patches.new_zeros(())
+            pmi_i2t_ref: torch.Tensor | None = None
             if cfg.w_i2t > 0:
                 pmi_i2t = self._estimate_i2t_pmi_pairs(
                     media_toks_ord,
@@ -1406,6 +1444,7 @@ class MultimodalRePR(nn.Module):
                     block_g=block_g,
                     text_targets=text_targets,
                 )
+                pmi_i2t_ref = pmi_i2t
                 loss_i2t = self._cm_repr_loss(pred_cm, pmi_i2t, block_g)
                 if block_g >= 2:
                     diag = torch.diagonal(pmi_i2t.reshape(B // block_g, block_g, block_g), dim1=1, dim2=2)
@@ -1463,9 +1502,13 @@ class MultimodalRePR(nn.Module):
                         b_ar = torch.arange(B, device=device)[:, None]
                         p_tgt = m_tgt_ord[b_ar, p_idx]  # (B, P_rep, D_tgt or K)
                         scale_m = (
-                            torch.full((B,), math.sqrt(float(N)), device=device)
-                            if cfg.t2i_pmi_scale_mode == "sqrt_n_masked"
-                            else torch.full((B,), float(N), device=device)
+                            torch.ones((B,), device=device)
+                            if cfg.t2i_pmi_scale_mode == "match_i2t"
+                            else (
+                                torch.full((B,), math.sqrt(float(N)), device=device)
+                                if cfg.t2i_pmi_scale_mode == "sqrt_n_masked"
+                                else torch.full((B,), float(N), device=device)
+                            )
                         )
                         if use_let_t2i:
                             assert self.media_gen.let_head is not None
@@ -1606,6 +1649,11 @@ class MultimodalRePR(nn.Module):
                                     )  # (B, P_rep)
                                     pmi_cols.append(pmi_p.mean(dim=-1) * scale_m)
                                 pmi_t2i = torch.stack(pmi_cols, dim=1)  # (B, C)
+                    # Align T->I PMI std to I->T PMI std when requested so SymKL(tau_kl) & anchor MSE never spike!
+                    if cfg.t2i_pmi_scale_mode == "match_i2t" and pmi_i2t_ref is not None:
+                        std_i2t = pmi_i2t_ref.float().std().clamp(min=0.1)
+                        std_t2i = pmi_t2i.float().std().clamp(min=1e-4)
+                        pmi_t2i = (pmi_t2i.float() * (std_i2t / std_t2i).clamp(0.05, 20.0)).to(pmi_t2i.dtype)
                 gamma = self.log_t2i_scale.exp().clamp(0.01, 100.0)
                 loss_t2i = self._cm_repr_loss(gamma * pred_cm, pmi_t2i, block_g)
                 if block_g >= 2:
@@ -1664,6 +1712,7 @@ class MultimodalRePR(nn.Module):
             + cfg.w_gen_media * loss_gen_media
             + cfg.w_pixel_recon * loss_pixel_recon
             + loss_aux_reg
+            + cfg.w_infonce * loss_infonce
             + repr_weight_scale
             * (
                 cfg.w_i2t * loss_i2t

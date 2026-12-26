@@ -175,6 +175,30 @@ def _rerank_topk_directional(
     return out
 
 
+def _rerank_topk_bidir(
+    S_fast: torch.Tensor,
+    top_idx: torch.Tensor,
+    slow_i2t: torch.Tensor,
+    slow_t2i: torch.Tensor,
+    bank_fast: torch.Tensor,
+    bank_i2t: torch.Tensor,
+    bank_t2i: torch.Tensor,
+    w_i2t: float = 0.30,
+    w_t2i: float = 0.20,
+) -> torch.Tensor:
+    """Zero-leakage bank_z bidirectional top-K reranking fusing fast + I->T PMI + T->I PMI."""
+    mu_b, sd_b = bank_fast.double().mean(), bank_fast.double().std().clamp_min(1e-9)
+    mu_1, sd_1 = bank_i2t.double().mean(), bank_i2t.double().std().clamp_min(1e-9)
+    mu_2, sd_2 = bank_t2i.double().mean(), bank_t2i.double().std().clamp_min(1e-9)
+    zB = (S_fast.double().gather(1, top_idx) - mu_b) / sd_b
+    z1 = (slow_i2t.double() - mu_1) / sd_1
+    z2 = (slow_t2i.double() - mu_2) / sd_2
+    fused = (1.0 - w_i2t - w_t2i) * zB + w_i2t * z1 + w_t2i * z2 + 1e6
+    out = S_fast.double().clone()
+    out.scatter_(1, top_idx, fused)
+    return out
+
+
 class Stage1EvalCallback(pl.Callback):
     """Unified Stage 1 Lightning callback executing fast, slow, reranking, compositional, and diagnostic readouts."""
 
@@ -321,6 +345,17 @@ class Stage1EvalCallback(pl.Callback):
             n_bk = min(len(ref_imgs), 64 if not self.smoke else 16)
             bank_fast = pl_module.fast_similarity_from_embeds(z_ref_i[:n_bk], z_ref_t[:n_bk], mode="native")
             bank_slow = pl_module.slow_i2t_token_logps(ref_imgs[:n_bk], ref_caps[:n_bk])
+            use_bidir_rr = (
+                has_mar
+                and isinstance(pl_module.net, MultimodalRePR)
+                and pl_module.mcfg.t2i_full_mask
+                and pl_module.mcfg.media_head_type in ("let", "jem")
+            )
+            bank_mar = (
+                pl_module.slow_mar_t2i_matrix(ref_imgs[:n_bk], ref_caps[:n_bk], mask_ratio=1.0, p_repeat=32)
+                if use_bidir_rr
+                else None
+            )
 
             for pool_name in ("flickr30k", "monet_heldout"):
                 if pool_name not in cached_embeds:
@@ -381,6 +416,47 @@ class Stage1EvalCallback(pl.Callback):
                              rm_t2i["t2i_R1"], rm_t2i["t2i_R5"], rm_t2i["t2i_R10"]]
                         ) / 6.0
                     )
+
+                if use_bidir_rr and bank_mar is not None:
+                    mar_i2t = pl_module.slow_mar_t2i_matrix(
+                        imgs, texts, cand_idx=top_i2t, mask_ratio=1.0, p_repeat=32, chunk=64
+                    )
+                    mar_t2i = self._score_t2i_mar_pairs(pl_module, imgs, texts, top_t2i, p_repeat=32)
+                    # Bidirectional rerank (fast + content I->T + exact 100%-masked T->I) & T->I-only rerank
+                    for rr_name, s_rr_i2t, s_rr_t2i in (
+                        (
+                            "rerank_bidir_pmi",
+                            _rerank_topk_bidir(
+                                S_fast_full, top_i2t, slow_i2t["content_pmi"], mar_i2t,
+                                bank_fast, bank_slow["content_pmi"], bank_mar, w_i2t=0.30, w_t2i=0.20,
+                            ),
+                            _rerank_topk_bidir(
+                                S_fast_full.T, top_t2i, slow_t2i["content_pmi"], mar_t2i,
+                                bank_fast.T, bank_slow["content_pmi"].T, bank_mar.T, w_i2t=0.30, w_t2i=0.20,
+                            ).T,
+                        ),
+                        (
+                            "rerank_t2i_pmi",
+                            _rerank_topk_directional(
+                                S_fast_full, top_i2t, mar_i2t, bank_fast, bank_mar, alpha=0.40
+                            ),
+                            _rerank_topk_directional(
+                                S_fast_full.T, top_t2i, mar_t2i, bank_fast.T, bank_mar.T, alpha=0.40
+                            ).T,
+                        ),
+                    ):
+                        rm_bi = retrieval_metrics(s_rr_i2t, owner=owner, prefix_m="i", compute_auroc=False)
+                        rm_bt = retrieval_metrics(s_rr_t2i, owner=owner, prefix_m="i", compute_auroc=False)
+                        for k_m in ("i2t_R1", "i2t_R5", "i2t_R10"):
+                            metrics[f"{rr_name}/{pool_name}/{k_m}"] = rm_bi[k_m]
+                        for k_m in ("t2i_R1", "t2i_R5", "t2i_R10"):
+                            metrics[f"{rr_name}/{pool_name}/{k_m}"] = rm_bt[k_m]
+                        metrics[f"{rr_name}/{pool_name}/mR"] = float(
+                            sum(
+                                [rm_bi["i2t_R1"], rm_bi["i2t_R5"], rm_bi["i2t_R10"],
+                                 rm_bt["t2i_R1"], rm_bt["t2i_R5"], rm_bt["t2i_R10"]]
+                            ) / 6.0
+                        )
 
                 # 3c. MAR T->I standalone diagnostic + cross-directional correlation corr(T->I, I->T)!
                 if has_mar:
@@ -574,3 +650,93 @@ class Stage1EvalCallback(pl.Callback):
             "uncond_pmi": torch.cat(pmi_out).reshape(N_t, K),
             "content_pmi": torch.cat(cpmi_out).reshape(N_t, K),
         }
+
+    @staticmethod
+    @torch.inference_mode()
+    def _score_t2i_mar_pairs(
+        pl_module: Stage1LitModule,
+        imgs_u8: list[torch.Tensor],
+        texts: list[str],
+        top_t2i: torch.Tensor,
+        p_repeat: int = 32,
+    ) -> torch.Tensor:
+        """Fast vectorized 100%-masked T->I MAR scoring for (N_txt, K) candidate image indices `top_t2i`."""
+        from src.models.mrepr import patchify_images
+
+        assert isinstance(pl_module.net, MultimodalRePR)
+        use_let = pl_module.mcfg.media_head_type == "let"
+        use_jem = pl_module.mcfg.media_head_type == "jem"
+        assert use_let or use_jem
+        N = pl_module.mcfg.num_patches
+        g = torch.Generator().manual_seed(0)
+        p_idx = torch.randperm(N, generator=g)[: min(p_repeat, N)].to(pl_module.device)
+        scale_m = (
+            1.0
+            if pl_module.mcfg.t2i_pmi_scale_mode == "match_i2t"
+            else (math.sqrt(float(N)) if pl_module.mcfg.t2i_pmi_scale_mode == "sqrt_n_masked" else float(N))
+        )
+
+        # 1. Precompute image patch targets p_tgt (N_img, P_rep, D_tgt or K) & unconditional lp0 (N_img, P_rep)
+        zero_1 = torch.zeros((1, N, pl_module.mcfg.enc_dim), device=pl_module.device)
+        empty_1 = torch.zeros((1, N), dtype=torch.bool, device=pl_module.device)
+        with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
+            dec_0_p = pl_module.net.media_gen.decode_slots(zero_1, empty_1, text_mem=None)[0, p_idx].float()
+
+        tgts_list, lp0_list = [], []
+        for i0 in range(0, len(imgs_u8), 64):
+            x = torch.stack(imgs_u8[i0 : i0 + 64]).to(pl_module.device)
+            if x.dtype == torch.uint8:
+                x = x.float().div_(127.5).sub_(1.0)
+            patches = patchify_images(x, patch_size=16)
+            with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
+                if pl_module.mcfg.online_ema_mode in ("let", "jem"):
+                    m_tgt, _ = pl_module.net.extract_online_media_targets(patches, update_stats=False)
+                else:
+                    m_tgt = pl_module.extract_media_targets(patches)
+                    m_tgt = patches if m_tgt is None else m_tgt
+            pt = m_tgt[:, p_idx].float()
+            if use_let:
+                assert pl_module.net.media_gen.let_head is not None
+                lp0 = pl_module.net.media_gen.let_head.log_prob(pt, dec_0_p[None].expand(pt.size(0), -1, -1))
+            else:
+                assert pl_module.net.media_gen.jem_head is not None
+                lp0 = pl_module.net.media_gen.jem_head.expected_log_prob(pt, dec_0_p[None].expand(pt.size(0), -1, -1))
+            tgts_list.append(pt.cpu())
+            lp0_list.append(lp0.cpu())
+        pt_all = torch.cat(tgts_list, dim=0)  # (N_img, P_rep, D_tgt or K)
+        lp0_all = torch.cat(lp0_list, dim=0)  # (N_img, P_rep)
+
+        # 2. Precompute text-only decoder states dec_t_p (N_txt, P_rep, D_dec)
+        tids_all, tmask_all = pl_module.tokenize(texts, device=torch.device("cpu"))
+        dec_t_list = []
+        for j0 in range(0, len(texts), 64):
+            ti = tids_all[j0 : j0 + 64].to(pl_module.device)
+            tm = tmask_all[j0 : j0 + 64].to(pl_module.device)
+            b = ti.size(0)
+            with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
+                tm_tok = pl_module.net._encode_text_tokens(ti, tm)
+                dt = pl_module.net.media_gen.decode_slots(
+                    zero_1.expand(b, -1, -1), empty_1.expand(b, -1), text_mem=tm_tok, text_valid=tm
+                )[:, p_idx].float().cpu()
+            dec_t_list.append(dt)
+        dec_t_all = torch.cat(dec_t_list, dim=0)  # (N_txt, P_rep, D_dec)
+
+        # 3. Score (N_txt, K) candidate images per text in batches of 32 texts
+        N_t, K = top_t2i.shape
+        out = torch.empty((N_t, K), dtype=torch.float32)
+        for j0 in range(0, N_t, 32):
+            j1 = min(N_t, j0 + 32)
+            b_t = j1 - j0
+            dt_b = dec_t_all[j0:j1].to(pl_module.device)  # (b_t, P_rep, D_dec)
+            c_idx = top_t2i[j0:j1].cpu()  # (b_t, K)
+            pt_c = pt_all[c_idx.reshape(-1)].to(pl_module.device).reshape(b_t, K, p_idx.numel(), -1)
+            lp0_c = lp0_all[c_idx.reshape(-1)].to(pl_module.device).reshape(b_t, K, p_idx.numel())
+            dt_exp = dt_b[:, None, :, :].expand(-1, K, -1, -1)
+            if use_let:
+                assert pl_module.net.media_gen.let_head is not None
+                lpc = pl_module.net.media_gen.let_head.log_prob(pt_c, dt_exp)
+            else:
+                assert pl_module.net.media_gen.jem_head is not None
+                lpc = pl_module.net.media_gen.jem_head.expected_log_prob(pt_c, dt_exp)
+            out[j0:j1] = ((lpc - lp0_c).mean(dim=-1) * scale_m).float().cpu()
+        return out
