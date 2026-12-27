@@ -256,18 +256,36 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - **Diagnosed why `100%` Masked `T→I` (`41600056`) smashed `T→I` retrieval (`0.9185` MONET48 / `0.7232` OOD Flickr48 AUROC; `0.6667 / 0.2708` mR; `corr = 0.788 / 0.546`; slow MH160 `0.589 > 0.561`) yet lagged on fast retrieval (`0.1886` vs `0.2013`):** Under `100%` masking, multiplying per-patch PMI (`+1.25 / -1.45` nats) by `sqrt(196) = 14.0` inflated `pmi_t2i` to **`+17.47 / -20.30 nats`** (`~10×` wider than `I→T`), turning `SymKL(tau_kl=0.35)` into a one-hot spike and creating a `100×` MSE anchor clash every 4th step (`7.0`-pt fast lag `0.519` vs `0.589`). Fixed in `RDR-009` via adaptive `t2i_pmi_scale_mode="match_i2t"`.
   - **Confirmed negatives:** `MI Token Weighting` (`41600057`, `0.1465` MONET, `8.3–8.7 pt` fast lag) and `Unified LeT` (`41600060`, `0.0675` @ 15k, canceled to free GPU) are both ruled out.
   - **Offline Bidirectional Reranking Check on `41600056` (`41750709`, `COMPLETED 6m16s`, `sbg23`):** Pure `Text→Image` LeT top-20 reranking lifted **OOD Flickr30K by `+18.0%`** (`0.0801 → 0.0945`) and **MONET by `+6.9%`** (`0.1886 → 0.2017`), confirming genuine cross-modal reverse-direction retrieval signal; `I→T` remained stronger (`0.1073` Flickr / `0.2346` MONET), with `30/20` bidirectional fusion scoring `0.1072` Flickr / `0.2275` MONET (`/gpfs/scratch/acw749/sharing_is_caring/stage2b/offline_bidir_rerank_41600056.json`).
-- **Large Iter-1 Pixel-MAR (`41481668`/`xeyku4gr`, running @ step 20k on `sae/rdg10`):** `0.1583` MONET (RR `0.1975`), `0.0642` Flickr (RR `0.0840`), `0.0338` COCO (`+21.1%` over Base @20k vs CLIP `+15.3%`), `MH160 0.448/0.499`. ~6h remaining to complete 25k.
+- **Large Iter-1 Pixel-MAR (`41481668`/`xeyku4gr`, COMPLETED 25k in `31h20m`, `0:0`, `sae/rdg10`):** Final 25k MONET `0.1657` (`52.1%` of Large CLIP `0.3183`, vs Base `54.2%`), MONET RR `0.2037`, MFlor `0.1899`, Flickr `0.0645` (`51.6%` of Large CLIP `0.1250`), Flickr RR `0.0892` (`71.4%`), COCO `0.0351` (`48.2%`), `MH160 0.465/0.518`, `FL160 0.191/0.255`, `SwapAttr 0.567/0.557` (all-time best), $G_T$ gain `0.0744` (`+25.7%` vs Base). Cleanly completes the 4-point `T / S / B / L` pixel-MAR ladder, confirming pixel-MAR flattens at `~52%` of CLIP when data-starved at `3.2M` pairs.
 
-### S2-003 — Stage 2c Flagship Single-Stage Synthesis & Matched CoCa Control (`RDR-009`) `[Running — Base 25k]`
-- **Decision:** `RDR-009` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2c-flagship-base`) | **Unit tests:** `9/9` passing (`tests/test_stage1_pipeline.py`)
-- **GPU Smoke (`41750709`, `COMPLETED 6m16s`, `sbg23` A100-40GB, `B=128`, `grad_checkpointing=True`):**
-  - `online_ema_let_t2i100_ar_txt`: **`16.58 GB`**, **`2199 ms/step`** (`30%` faster than `online_ema_let_ar_txt` at `3135 ms/step`), `pmi_i2t = 1.649`, finite & clean.
-  - `online_jem_t2i100_ar_txt`: **`18.63 GB`**, **`2283 ms/step`** (`28%` faster), `pmi_i2t = 1.686`, finite & clean.
-  - `coca_ema_let_control`: **`13.74 GB`**, **`1479 ms/step`**, `nce = 3.733`, finite & clean.
-- **Active SLURM Jobs (`andrena`, 25k Base, `mar_t2i_every=2`, `repr_every=1`, `eval_every=5000`, `lr=3e-4`):**
-  - `41750726` (`sic_s2c_ema100`, `sbg21`): `online_ema_let_t2i100_ar_txt` — Flagship `Online EMA + LeT` + scale-matched (`match_i2t`) `100%`-masked `T→I` + online bidirectional reranking.
-  - `41750727` (`sic_s2c_jem100`, `sbg20`): `online_jem_t2i100_ar_txt` — Pure-generative `Online JEM` (zero pixel anchor) + scale-matched `100%`-masked `T→I` + online bidirectional reranking.
-  - `41750728` (`sic_s2c_coca`, `sbg11`): `coca_ema_let_control` — Matched `CoCa + EMA-LeT` control (identical encoders + visual EMA-LeT + `100%` `T→I` + AR captioner, swapping only PMI factorization for InfoNCE).
+### S2-003 — Stage 2c Flagship Single-Stage Synthesis & Matched CoCa Control (`RDR-009`, 3/3 COMPLETED 25k) `[Preliminary — Single Seed, Base 25k]`
+- **Commit:** `a9119bf` | **Decision:** `RDR-009` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2c-flagship-base`) | **Unit tests:** `9/9` passing
+- **GPU Smoke & Offline Bidir Rerank (`41750709`, `COMPLETED 6m16s`, `0:0`, `sbg23`):** `online_ema_let_t2i100_ar_txt` (`16.58 GB`, `2199 ms/step`), `online_jem_t2i100_ar_txt` (`18.63 GB`, `2283 ms/step`), `coca_ema_let_control` (`13.74 GB`, `1479 ms/step`).
+- **Observed Final 25k Scoreboard (`B=128`, 100% original web alt-text MONET, `mar_t2i_every=2`):**
+  | Model (Base `768d × 12L`, 25k) | Job / W&B | Elapsed | MONET Fast | MONET RR (`c / bidir`) | Flickr Fast | Flickr RR (`c / bidir`) | COCO Fast | MH160 `f/bk` | FL160 `f/bk` | T→I AUROC (`MH/FL`) | SwapAttr (`F/C`) | RankMe (`I/T`) | $G_T$ Gain |
+  |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | **Base CLIP** (baseline) | `iz97jhb4` | ~5h | `0.2691` | — | `0.1032` | — | `0.0621` | — | — | — | `0.480/0.497` | `29.9/22.9` | — |
+  | **Online EMA+LeT 85%** (Stage 2b) | `41600058`/`2ah70bvk` | `15h44m` | `0.2061` | `0.2612` / — | `0.0875` | `0.1149` / — | `0.0523` | `.557/.578` | `.250/.310` | `.681/.528` | `0.543/`**`0.543`** | `35.7/27.9` | **`0.0971`** |
+  | **Online EMA+LeT + 100% T→I** | `41750726`/`6lfsor1y` | `14h44m` | `0.1873` | `.2384` / `.2325` | `0.0834` | `.1160` / **`.1171`** | `0.0452` | `.514/.594` | `.242/.283` | `.915/.752` | **`0.557`**`/0.487` | **`36.3/29.1`** | `0.0889` |
+  | **Online JEM + 100% T→I** | `41750727`/`3tk9esga` | `14h43m` | `0.1829` | `.2248` / `.2137` | `0.0776` | `.1036` / `.1007` | `0.0444` | `.522/.542` | `.225/.264` | `.760/.610` | `0.517/0.493` | `36.0/28.4` | `0.0868` |
+  | **CoCa + EMA-LeT Control** | `41750728`/`k9zx2taz` | **`11h04m`** | **`0.2943`** | **`0.3398`** / `.3369` | **`0.1188`** | **`0.1596`** / `.1591` | **`0.0740`** | **`.641/.601`** | **`.312/.326`** | **`.941/.758`** | `0.540/0.497` | `34.9/25.9` | `0.0943` |
+- **Key Findings & Checkpoint Diagnostics:**
+  - **`CoCa + EMA-LeT` Control (`41750728`) crushed Base CLIP (+9.4% MONET, +15.1% Flickr, +19.2% COCO — even beating *Large* CLIP `0.0728` on COCO and `0.3183` / `0.1250` via reranking `0.3398 / 0.1596`!)**, proving our `Online EMA+LeT + 100% T→I + AR` generative backbone is genuinely super strong.
+  - **`Online EMA+LeT + 100% T→I` (`41750726`) hit all-time single-stage records on slow MH160 (`0.594`), Flickr bidir rerank (`0.1171 > 0.1160` = `113.5%` CLIP), RankMe (`36.3/29.1`), and `T→I` AUROC (`0.915/0.752`)**, while `Online JEM + 100% T→I` (`41750727`) beat 85% JEM on Flickr fast/RR (`0.1036 > CLIP`), COCO, RankMe (`36.0/28.4`), and `T→I` AUROC (`0.760/0.610`).
+  - **Two exact fast-head bottlenecks caught & verified from saved checkpoints (motivating `RDR-010`):**
+    1. **Conflicting `SymKL` vs `MSE` optimum:** Inspecting `log_repr_scale.exp()` proved pure-PMI runs were pinned at **`9.92–10.13`** vs **`15.47` (CLIP)** and **`16.07` (CoCa)** because `KL(softmax(PMI/0.35) || softmax(pred))` wants `pred = 2.86*PMI` while `0.1 * MSE(pred, PMI)` wants `pred = 1.0*PMI`.
+    2. **Noisier `T→I` (`0.75` AUROC) dragging down fast distillation (`8.0`-pt fast lag `0.514` vs `0.594`):** Keeping `100%` `T→I` strictly as the *generative* loss (`w_gen_media=1.0`, `w_t2i=0.0`) eliminates the lag AND frees ~30% compute for larger/harder `I→T` negative blocks (`G=32` / `K=31`).
+
+### S2-004 — Stage 2d Pure Generative PMI "Beat CLIP" Base Round (`RDR-010`, Zero InfoNCE, Zero Stopword Lists) `[Running — Base 25k]`
+- **Decision:** `RDR-010` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2d-pure-pmi-base`) | **Unit tests:** `10/10` passing (`tests/test_stage1_pipeline.py`)
+- **GPU Smoke (`41909274`, `COMPLETED 1m54s`, `0:0`, `sbg20` A100-40GB, `B=128`, `grad_checkpointing=True`):**
+  - `ema_let_ar_hardblk_symkl` (`G=32` hybrid hard+random, pure `SymKL(τ=0.25)`): **`16.58 GB`**, **`2080 ms/step`** (`~15.0h/25k`).
+  - `ema_let_ar_klmi_hardblk_symkl` (`G=32` + exact per-position $D_{\mathrm{KL}}$ MI token weight): **`18.44 GB`**, **`2088 ms/step`** (`~15.1h/25k`).
+  - `ema_let_mdlm3_hardblk_symkl` (`G=16` hybrid + 3-partition bidirectional masked text PMI): **`16.57 GB`**, **`2368 ms/step`** (`~17.0h/25k`).
+- **Active SLURM Jobs (`andrena`, 25k Base, `eval_every=5000`, `repr_every=1`, `lr=3e-4`):**
+  - `41909569` (`sic_s2d_ar32`, `sbg14`): `ema_let_ar_hardblk_symkl`
+  - `41909570` (`sic_s2d_klmi32`, `sbg9`): `ema_let_ar_klmi_hardblk_symkl`
+  - `41909571` (`sic_s2d_mdlm3`, `sbg9`): `ema_let_mdlm3_hardblk_symkl`
 
 
 

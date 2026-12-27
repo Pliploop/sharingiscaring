@@ -151,22 +151,13 @@ def _render_md_blocks(md: str) -> str:
     return "\n".join(out)
 
 
-def _build_kanban_data(
-    d_i1_l20: dict | None,
-) -> list[dict]:
-    """Structured sleek Kanban columns synced with docs/TASKS.md + live scratch metrics.
-
-    Every card has clean plain-language titles (zero internal jargon), stage tags for filtering,
-    concise scientific purpose, optional metric chips, and quiet monospace provenance.
-    """
-    l20_m = _fmt(_g(d_i1_l20, "fast_native/monet_heldout/mR"))
-    l20_co = _fmt(_g(d_i1_l20, "fast_native/coco/mR"))
-
+def _build_kanban_data() -> list[dict]:
+    """Structured sleek Kanban columns synced with docs/TASKS.md + live Stage 2d running jobs."""
     return [
         {
             "id": "backlog",
             "title": "Backlog",
-            "subtitle": "Queued after Stage 2c Base 25k batch locks the flagship",
+            "subtitle": "Queued until pure generative PMI closes/beats Base CLIP",
             "accent": "#64748b",
             "cards": [
                 {
@@ -175,7 +166,7 @@ def _build_kanban_data(
                     "tag": "Next · Scaling",
                     "tag_cls": "p1",
                     "title": "Two-Axis Scaling Laws (B=1024 4-GPU DDP · Model Size × WSD Data)",
-                    "purpose": "Run the locked single-stage flagship across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 32M web pairs against matched CLIP and CoCa (~720 A100-hrs / ~350 H200-hrs).",
+                    "purpose": "Queued after Stage 2d locks the pure-PMI recipe: run across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 32M pairs vs matched CLIP & CoCa (~720 A100-hrs / ~350 H200-hrs).",
                     "chips": ["B=1024 DDP", "1M → 32M WSD"],
                     "prov": "docs/TASKS.md · Phase 2",
                 },
@@ -191,11 +182,11 @@ def _build_kanban_data(
                 },
                 {
                     "id": "S1-005",
-                    "stage": "stage2c",
+                    "stage": "stage2d",
                     "tag": "Evaluation",
                     "tag_cls": "neu",
                     "title": "Fluency-Matched Compositional Eval & Linear Probing",
-                    "purpose": "Evaluate visual binding on SugarCrepe / Winoground without language-prior inversion, and test whether higher RankMe (35.7 vs 29.9) yields stronger frozen visual probes.",
+                    "purpose": "Evaluate visual binding on SugarCrepe / Winoground without language-prior inversion, and test whether higher RankMe (36.3 vs 29.9) yields stronger frozen visual probes.",
                     "chips": [],
                     "prov": "docs/TASKS.md · Phase 2",
                 },
@@ -214,49 +205,39 @@ def _build_kanban_data(
         {
             "id": "running",
             "title": "Running",
-            "subtitle": "4 GPU jobs executing cleanly toward 25k steps",
+            "subtitle": "3 pure-PMI Stage 2d Base 25k jobs on andrena (zero InfoNCE)",
             "accent": C_REP,
             "live": True,
             "cards": [
                 {
-                    "id": "S2-003a",
-                    "stage": "stage2c",
-                    "tag": "Flagship · Running",
+                    "id": "S2-004a",
+                    "stage": "stage2d",
+                    "tag": "Pure PMI · Running",
                     "tag_cls": "ok",
-                    "title": "Online EMA + LeT + Scale-Matched 100% T→I + Bidir Rerank",
-                    "purpose": "Combines single-stage Online EMA+LeT (0.2061 MONET) with 100%-masked T→I (0.918/0.723 AUROC), adaptive match_i2t PMI scale fix, mar_t2i_every=2, and online bidirectional reranking.",
-                    "chips": ["16.6 GB", "2.20 s/step", "30% faster"],
-                    "prov": "41750726 · andrena/sbg21 · RDR-009",
+                    "title": "Online EMA+LeT + AR + Hybrid Hard Blocks (G=32) + Pure SymKL",
+                    "purpose": "Fixes the SymKL-vs-MSE scale bug (pure SymKL τ=0.25), keeps 100% T→I as pure gen loss (w_t2i=0), and doubles negatives to K=31 via label-free 15-hard + 16-random blocks.",
+                    "chips": ["16.6 GB", "K=31 hybrid", "~15.0h"],
+                    "prov": "41909569 · andrena/sbg14 · RDR-010",
                 },
                 {
-                    "id": "S2-003b",
-                    "stage": "stage2c",
-                    "tag": "Pure Gen · Running",
+                    "id": "S2-004b",
+                    "stage": "stage2d",
+                    "tag": "Pure PMI · Running",
                     "tag_cls": "run",
-                    "title": "Online JEM (Zero Pixel Anchor) + Scale-Matched 100% T→I",
-                    "purpose": "Pure generative single-stage synthesis (K=4096 InfoMax + spatial cosine reg, zero pixel anchor) upgraded with scale-matched 100%-masked T→I and online bidirectional reranking.",
-                    "chips": ["18.6 GB", "2.28 s/step", "Zero pixel loss"],
-                    "prov": "41750727 · andrena/sbg20 · RDR-009",
+                    "title": "AR + Exact Per-Position D_KL MI Weighting (G=32, Zero Stopword List)",
+                    "purpose": "Same sleek backbone + exact conditional mutual information D_KL(P(.|t_<k,I) || P(.|t_<k)) token weighting inside sequence-level batch_lme (+8 ms/step).",
+                    "chips": ["18.4 GB", "Exact D_KL MI", "~15.1h"],
+                    "prov": "41909570 · andrena/sbg9 · RDR-010",
                 },
                 {
-                    "id": "S2-003c",
-                    "stage": "stage2c",
-                    "tag": "Control · Running",
-                    "tag_cls": "acc",
-                    "title": "Matched CoCa + EMA-LeT Discriminative Control",
-                    "purpose": "Identical 768d×12L encoders, Online EMA+LeT visual SSL, 100%-masked T→I, and AR captioner — swapping ONLY explicit bidirectional PMI factorization for InfoNCE.",
-                    "chips": ["13.7 GB", "1.48 s/step", "Isolates PMI"],
-                    "prov": "41750728 · andrena/sbg11 · RDR-009",
-                },
-                {
-                    "id": "S1-008b",
-                    "stage": "scaling",
-                    "tag": "Running · 20k/25k",
+                    "id": "S2-004c",
+                    "stage": "stage2d",
+                    "tag": "Pure PMI · Running",
                     "tag_cls": "run",
-                    "title": "Large Iter-1 (Pixel MAR + Discrete AR, 4th Scaling Point)",
-                    "purpose": "Final ~6h to complete the 4-point Tiny / Small / Base / Large model-size scaling ladder; beats Base @ 20k across every benchmark (+21.1% COCO vs CLIP +15.3%).",
-                    "chips": [f"20k MONET {l20_m}", f"COCO {l20_co}"],
-                    "prov": "41481668 · xeyku4gr · sae/rdg10",
+                    "title": "3-Partition Bidirectional Masked Text PMI (MDLM, G=16 Hybrid)",
+                    "purpose": "Replaces left-to-right AR with bidirectional masked text diffusion (each token scored once given 67% surrounding context) so stopwords cancel automatically by Bayes' rule.",
+                    "chips": ["16.6 GB", "3-part MDLM", "~17.0h"],
+                    "prov": "41909571 · andrena/sbg9 · RDR-010",
                 },
             ],
         },
@@ -266,6 +247,26 @@ def _build_kanban_data(
             "subtitle": "Completed execution awaiting researcher sign-off",
             "accent": C_RR,
             "cards": [
+                {
+                    "id": "S2-003",
+                    "stage": "stage2c",
+                    "tag": "Verified · 25k",
+                    "tag_cls": "ok",
+                    "title": "Stage 2c Flagship Synthesis & CoCa Control (3/3 Complete)",
+                    "purpose": "CoCa+EMA-LeT crushed Base CLIP everywhere (0.2943 MONET, 0.1188 Flickr / 0.1596 RR, 0.0740 COCO > Large CLIP). Online EMA+LeT+100% hit 0.594 slow MH160, 0.1171 Flickr bidir RR (113.5% CLIP), and 36.3/29.1 RankMe — while exposing the SymKL-vs-MSE scale bug (9.9 vs 16.1) & w_t2i=0.5 lag fixed in Stage 2d.",
+                    "chips": ["CoCa 0.2943", "Bidir RR 0.1171", "RankMe 36.3"],
+                    "prov": "41750726–28 · RDR-009 · stage2c-flagship-base",
+                },
+                {
+                    "id": "S1-008b",
+                    "stage": "scaling",
+                    "tag": "Verified · 25k",
+                    "tag_cls": "ver",
+                    "title": "Large Iter-1 Pixel-MAR (Completed 4/4 T/S/B/L Ladder)",
+                    "purpose": "Finished 25k at 0.1657 MONET (52.1% Large CLIP), 0.0645 Flickr, 0.0351 COCO, and all-time best SwapAttr (0.567/0.557), confirming pixel-MAR flattens at ~52% when data-starved at 3.2M pairs.",
+                    "chips": ["MONET 0.1657", "SwapAttr 0.567/0.557"],
+                    "prov": "41481668 · xeyku4gr · sae/rdg10",
+                },
                 {
                     "id": "S2-002",
                     "stage": "stage2b",
@@ -865,16 +866,19 @@ def build():
     d_arm2 = _load_eval("stage2_iter2/iter2_let_bidir-vitb-b128-25k-41493603", 25000)
     d_arm3 = _load_eval("stage2_iter2/iter2_flow_img_ar_txt-vitb-b128-25k-41493604", 25000)
 
-    # Completed Stage 2b 25k snapshots + Large@20k & Unified@15k
-    d_i1_l20 = _load_eval("stage1/mrepr_bidir_s1c-vitl-b128-25k-41481668", 20000)
+    # Completed Stage 2b & 2c 25k snapshots + Large 25k
+    d_i1_l25 = _load_eval("stage1/mrepr_bidir_s1c-vitl-b128-25k-41481668", 25000)
     d_i3_25 = _load_eval("stage2b/iter3_let_img_ar_txt-vitb-b128-25k-41600055", 25000)
     d_t100_25 = _load_eval("stage2b/iter2_let_img_t2i100_ar_txt-vitb-b128-25k-41600056", 25000)
     d_miw_25 = _load_eval("stage2b/iter2_let_img_miw_ar_txt-vitb-b128-25k-41600057", 25000)
     d_ema_25 = _load_eval("stage2b/online_ema_let_ar_txt-vitb-b128-25k-41600058", 25000)
     d_jem_25 = _load_eval("stage2b/online_jem_ar_txt-vitb-b128-25k-41600059", 25000)
     d_uni_15 = _load_eval("stage2b/unified_let_decoupled-vitb-b128-25k-41600060", 15000)
+    d_ema100_25 = _load_eval("stage2c/online_ema_let_t2i100_ar_txt-vitb-b128-25k-41750726", 25000)
+    d_jem100_25 = _load_eval("stage2c/online_jem_t2i100_ar_txt-vitb-b128-25k-41750727", 25000)
+    d_coca_25 = _load_eval("stage2c/coca_ema_let_control-vitb-b128-25k-41750728", 25000)
 
-    # Scaling ladder 25k JSONs
+    # Scaling ladder 25k JSONs (ALL 4 SIZES COMPLETED!)
     clip_sz = {
         "Tiny": _load_eval("stage1/clip-vitt-b128-25k-40693695", 25000),
         "Small": _load_eval("stage1/clip-vits-b128-25k-40449611", 25000),
@@ -885,6 +889,7 @@ def build():
         "Tiny": _load_eval("stage1/mrepr_bidir_s1c-vitt-b128-25k-41481667", 25000),
         "Small": _load_eval("stage1/mrepr_bidir_s1c-vits-b128-25k-41219165", 25000),
         "Base": d_i1_b,
+        "Large": d_i1_l25,
     }
     clip_sz = {k: v for k, v in clip_sz.items() if v is not None}
     iter1_sz = {k: v for k, v in iter1_sz.items() if v is not None}
@@ -902,7 +907,7 @@ def build():
     ledger_md = (DOCS / "LEDGER.md").read_text()
     decisions_md = (DOCS / "DECISIONS.md").read_text()
     rdrs = _parse_rdrs(decisions_md)
-    kb_cols = _build_kanban_data(d_i1_l20)
+    kb_cols = _build_kanban_data()
     n_backlog = len(kb_cols[0]["cards"])
     n_running = len(kb_cols[1]["cards"])
     n_review = len(kb_cols[2]["cards"])
@@ -1121,7 +1126,7 @@ def build():
         <div class="de-grid">{de_html}</div>
       </details>
 
-      <h2 class="sec">2. Research Decision Records (RDR-009 → RDR-001)</h2>
+      <h2 class="sec">2. Research Decision Records (RDR-010 → RDR-001)</h2>
       <div class="rdr-list">{"".join(rdr_cards)}</div>
     </section>
     """
@@ -1155,8 +1160,11 @@ def build():
         ("lik2", "Base Iter-1 Pixel MAR (25k)", "41219166 / uuvodm4a", d_i1_b, False),
         ("lik", "Frozen Iter-2 Arm 1 (LeT 85%, 25k)", "41493602 / dx2dba4v", d_arm1, False),
         ("lik", "Frozen Iter-3 Hybrid LeT (25k)", "41600055 / x2ucu8tx", d_i3_25, True),
-        ("rep", "Online EMA + LeT (from scratch, 25k)", "41600058 / 2ah70bvk", d_ema_25, True),
-        ("rep", "Online JEM Categorical (from scratch, 25k)", "41600059 / lb7ue1ss", d_jem_25, False),
+        ("rep", "Online EMA + LeT 85% (from scratch, 25k)", "41600058 / 2ah70bvk", d_ema_25, True),
+        ("rep", "Online EMA + LeT + 100% T→I (25k)", "41750726 / 6lfsor1y", d_ema100_25, False),
+        ("rep", "Online JEM 85% (from scratch, 25k)", "41600059 / lb7ue1ss", d_jem_25, False),
+        ("rep", "Online JEM + 100% T→I (25k)", "41750727 / 3tk9esga", d_jem100_25, False),
+        ("con", "CoCa + EMA-LeT Control (InfoNCE, 25k)", "41750728 / k9zx2taz", d_coca_25, True),
         ("rr", "Frozen Iter-2 + 100% Masked T→I (25k)", "41600056 / jqcsnwf2", d_t100_25, False),
         ("err", "Frozen Iter-2 + MI Token Weighting (25k)", "41600057 / foi17dro", d_miw_25, False),
         ("yes", "Unified LeT Decoupled (canceled @15k)", "41600060 / llz1hnf0", d_uni_15, False),
@@ -1261,7 +1269,7 @@ def build():
           <tbody>{"".join(t_sc)}</tbody>
         </table>
       </div>
-      <p class="note">Large Iter-1 (<code>41481668</code>, W&amp;B <code>xeyku4gr</code>) is actively running on <code>sae/rdg10</code> (step-20k MONET 0.1583 / RR 0.1975 vs Base@20k 0.1383; COCO 0.0338 = +21.1% vs CLIP +15.3%; ~6h left).</p>
+      <p class="note">All 4 pixel-MAR Iter-1 sizes (<code>Tiny / Small / Base / Large</code>) have completed 25k steps on identical 100% original web alt-text MONET streams.</p>
 
       <h2 class="sec">6. Complete Experiment Ledger &amp; Provenance</h2>
       <details class="ledger-fold">
@@ -1277,7 +1285,8 @@ def build():
     <div class="kb-bar">
       <div class="kb-filters" role="group" aria-label="Filter cards by stage">
         <button type="button" class="kb-fbtn active" data-stage="all">All</button>
-        <button type="button" class="kb-fbtn" data-stage="stage2c">Active / Stage 2c</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2d">Active / Stage 2d</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2c">Stage 2c</button>
         <button type="button" class="kb-fbtn" data-stage="stage2b">Stage 2b</button>
         <button type="button" class="kb-fbtn" data-stage="stage2">Stage 2 Iter-2</button>
         <button type="button" class="kb-fbtn" data-stage="scaling">Scaling</button>

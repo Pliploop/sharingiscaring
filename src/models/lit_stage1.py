@@ -560,6 +560,92 @@ def make_stage1_recipe(
             w_i2i=0.0,
             w_infonce=1.0,
         )
+    # Stage 2d Pure-PMI Recipes (RDR-010, ZERO InfoNCE, ZERO stopword lists):
+    # Best of non-InfoNCE CoCa+EMA-LeT (Online EMA+LeT + 100%-masked T->I gen loss + w_t2i=0 + w_i2i=0),
+    # fixing the SymKL-vs-MSE scale conflict (pure sym_kl, kl_temp=0.25) + label-free hybrid hard+random blocks!
+    if recipe == "ema_let_ar_hardblk_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="hybrid_nn",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.25,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "ema_let_ar_klmi_hardblk_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="hybrid_nn",
+            pmi_kl_mi_weight=True,
+            pmi_mi_weight_floor=0.10,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.25,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "ema_let_mdlm3_hardblk_symkl":
+        shared_mdlm = {**shared_s1c, "text_mode": "mdlm"}
+        return "mrepr", MRePRConfig(
+            **shared_mdlm,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=15,
+            block_mining="hybrid_nn",
+            mdlm_partition_pmi=True,
+            mdlm_n_masks_eval=3,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.25,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
@@ -876,6 +962,8 @@ class Stage1LitModule(pl.LightningModule):
                 zt_chunks.append(zt.cpu())
             zt_all = torch.cat(zt_chunks, dim=0)
 
+        use_mdlm = (not is_unified) and self.mcfg.text_mode == "mdlm"
+        n_mdlm_parts = max(2, self.mcfg.mdlm_n_masks_eval)
         lp_u_toks = []
         for j in range(0, len(texts), 128):
             ti = tids_all[j : j + 128].to(self.device)
@@ -883,6 +971,12 @@ class Stage1LitModule(pl.LightningModule):
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
                 if is_unified:
                     lp_u_toks.append(self.net.ar_log_probs_from_img_z(None, ti, tm).float().cpu())
+                elif use_mdlm:
+                    lp_u_toks.append(
+                        self.net.text_gen.mdlm_partition_log_probs(ti, tm, media_mem=None, n_parts=n_mdlm_parts)
+                        .float()
+                        .cpu()
+                    )
                 elif use_let_txt:
                     assert zt_all is not None
                     lp_u_toks.append(
@@ -912,6 +1006,14 @@ class Stage1LitModule(pl.LightningModule):
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")):
                 if is_unified:
                     lp_c = self.net.ar_log_probs_from_img_z(m_dev, t_dev, tm_dev).float().cpu()
+                elif use_mdlm:
+                    lp_c = (
+                        self.net.text_gen.mdlm_partition_log_probs(
+                            t_dev, tm_dev, media_mem=m_dev, media_valid=v_dev, n_parts=n_mdlm_parts
+                        )
+                        .float()
+                        .cpu()
+                    )
                 elif use_let_txt:
                     assert zt_all is not None
                     lp_c = (

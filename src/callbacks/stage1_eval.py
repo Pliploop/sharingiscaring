@@ -589,12 +589,20 @@ class Stage1EvalCallback(pl.Callback):
                 zt_chunks.append(zt.cpu())
             zt_all = torch.cat(zt_chunks, dim=0)
 
+        use_mdlm = (not is_unified) and pl_module.mcfg.text_mode == "mdlm"
+        n_mdlm_parts = max(2, pl_module.mcfg.mdlm_n_masks_eval)
         lp_u_toks = []
         for j in range(0, len(texts), 128):
             ti, tm = tids_all[j : j + 128].to(pl_module.device), tmask_all[j : j + 128].to(pl_module.device)
             with torch.autocast(pl_module.device.type, dtype=torch.bfloat16, enabled=(pl_module.device.type == "cuda")):
                 if is_unified:
                     lp_u_toks.append(pl_module.net.ar_log_probs_from_img_z(None, ti, tm).float().cpu())
+                elif use_mdlm:
+                    lp_u_toks.append(
+                        pl_module.net.text_gen.mdlm_partition_log_probs(ti, tm, media_mem=None, n_parts=n_mdlm_parts)
+                        .float()
+                        .cpu()
+                    )
                 elif use_let_txt:
                     assert zt_all is not None
                     lp_u_toks.append(
@@ -621,6 +629,18 @@ class Stage1EvalCallback(pl.Callback):
                         tids_all[ti].to(pl_module.device),
                         tmask_all[ti].to(pl_module.device),
                     ).float().cpu()
+                elif use_mdlm:
+                    lp_c = (
+                        pl_module.net.text_gen.mdlm_partition_log_probs(
+                            tids_all[ti].to(pl_module.device),
+                            tmask_all[ti].to(pl_module.device),
+                            media_mem=mem_all[mi].to(pl_module.device),
+                            media_valid=val_all[mi].to(pl_module.device),
+                            n_parts=n_mdlm_parts,
+                        )
+                        .float()
+                        .cpu()
+                    )
                 elif use_let_txt:
                     assert zt_all is not None
                     lp_c = (

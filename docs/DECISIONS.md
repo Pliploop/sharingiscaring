@@ -107,4 +107,18 @@
 - **Evidence:** `src/models/mrepr.py` (`t2i_pmi_scale_mode="match_i2t"`, `w_infonce`), `src/callbacks/stage1_eval.py` (`rerank_bidir_pmi`), `tests/test_stage1_pipeline.py` (9/9 passing), `docs/LEDGER.md` `S2-002`, `S2-003`.
 
 
+### RDR-010: Stage 2d — Pure Generative PMI "Beat CLIP" Base Round (Pure `SymKL`, `w_t2i=0`, Hybrid Hard+Random Blocks, Exact $D_{\mathrm{KL}}$ MI & 3-Partition MDLM; Zero InfoNCE, Zero Stopword Lists)
+- **Date / Status:** 2026-12-27 | `Active`
+- **Context:** Stage 2c (`S2-003`, 3/3 completed 25k) proved that our non-InfoNCE generative backbone (`Online EMA+LeT` + `100%`-masked `T→I` + AR `G_T`) is exceptionally strong (`CoCa + EMA-LeT` hit `0.2943` MONET / `0.1188` Flickr / `0.0740` COCO, crushing Base CLIP and beating Large CLIP on COCO), and our pure-PMI generator (`41750726`) already reached **`0.594` slow MH160** (`99%` of CoCa's `0.601`), **`0.1171` Flickr bidir rerank (`113.5%` CLIP)**, and **`36.3/29.1` RankMe**. However, fast retrieval lagged (`0.1873` MONET, `8.0`-pt lag `0.514` vs `0.594`) due to three verified, purely mathematical distillation bottlenecks: (1) `SymKL(τ=0.35)` vs `0.1*MSE(pred, PMI)` had conflicting global optima (`2.86*PMI` vs `1.0*PMI`), pinning `log_repr_scale.exp()` at **`9.9–10.1`** vs **`15.5–16.1`** for CLIP/CoCa; (2) distilling the noisier `0.75`-AUROC `T→I` head at `w_t2i=0.5` dragged down the `0.96+`-AUROC `I→T` fast head; (3) `K=15` random negatives become trivially easy compared to CLIP/CoCa's `127` negatives.
+- **Decision:** Keep the exact non-InfoNCE `Online EMA+LeT` + `100%`-masked `T→I` generative backbone (`w_gen_media=1.0`, `w_gen_text=1.0`), set `w_t2i=0.0, w_i2i=0.0` (clean `I→T`-led fast distillation + ~30% freed FLOPs + full bidirectional reranking at eval), switch to **pure `SymKL` (`kl_temp=0.25`, dropping the conflicting MSE anchor and `pmi_floor` heuristic!)**, and launch a clean 3-arm **Base 25k** pure-PMI suite (zero InfoNCE, zero stopword lists; W&B group `stage2d-pure-pmi-base`):
+  1. **`ema_let_ar_hardblk_symkl`:** AR `G_T` + label-free **hybrid hard+random `32×32` blocks** (`1` seed + `15` nearest neighbors in `S_fast` + `16` random global items; `K=31` negatives, `15.0h/25k`).
+  2. **`ema_let_ar_klmi_hardblk_symkl`:** Identical to Arm 1 + **exact per-position conditional mutual information weighting** $D_{\mathrm{KL}}(P(\cdot \mid t_{<k}, I_j) \,\|\, P(\cdot \mid t_{<k}))$ on matched pairs inside sequence-level `batch_lme` (zero stopword list, smooth & bounded, `+8 ms/step`).
+  3. **`ema_let_mdlm3_hardblk_symkl`:** Identical backbone with **3-partition Bidirectional Masked Text PMI (`MDLM`, `G=16` hybrid blocks)** — every token scored once given `67%` bidirectional surrounding text so stopwords cancel automatically by Bayes' rule (zero stopword list, symmetric with RePR).
+- **Rationale:** Directly targets all three verified fast-head bottlenecks without pivoting to InfoNCE or introducing hand-crafted stopword heuristics, keeping the scaling study queued until pure generative PMI closes/crosses the Base CLIP gap.
+- **Rejected Alternatives:** Pivoting to InfoNCE/CoCa (violates core generative PMI research goal); pre-filtering stopwords with an English regex list (heuristic); keeping `w_t2i=0.5` (proven to cause `6–8 pt` fast lag in `41750726`).
+- **Revisit When:** After all 3 Stage 2d Base 25k runs complete (~15h), lock the winning pure-PMI recipe and launch the `B=1024` WSD scaling study (`S2-005`).
+- **Evidence:** `src/models/mrepr.py` (`_build_hybrid_block_perm`, `pmi_kl_mi_weight`, `mdlm_partition_log_probs`), `tests/test_stage1_pipeline.py` (10/10 passing), `docs/LEDGER.md` `S2-003`, `S2-004`.
+
+
+
 

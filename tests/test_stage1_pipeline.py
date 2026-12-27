@@ -375,5 +375,46 @@ def test_stage2c_flagship_synthesis_and_coca_control():
         assert s_t2i_mar.shape == (4, 2) and torch.isfinite(s_t2i_mar).all()
 
 
+def test_stage2d_pure_pmi_hardblk_klmi_and_mdlm():
+    """Verify hybrid_nn block mining, pure sym_kl, KL-MI token weighting, and 3-partition MDLM PMI + eval."""
+    from src.callbacks.stage1_eval import Stage1EvalCallback
+    from src.models.lit_stage1 import Stage1LitModule
+
+    torch.manual_seed(0)
+    imgs_u8 = [torch.randint(0, 256, (3, 224, 224), dtype=torch.uint8) for _ in range(8)]
+    caps = [
+        "a red dog running on green grass",
+        "a small blue boat on calm water",
+        "two people walking down a city street",
+        "a white cat sleeping on a wooden chair",
+        "a brown horse standing in a sunny field",
+        "a yellow bus parked near a brick building",
+        "a young girl holding a bright umbrella",
+        "a black bird perched on a tree branch",
+    ]
+    patches = torch.randn(8, 196, 768)
+    for recipe in ("ema_let_ar_hardblk_symkl", "ema_let_ar_klmi_hardblk_symkl", "ema_let_mdlm3_hardblk_symkl"):
+        m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False)
+        m.mcfg.k_neg = 3  # G=4 on B=8 -> 2 hybrid blocks (1 seed + 1 hard + 2 random)
+        # Verify _build_hybrid_block_perm produces an exact permutation of 0..7
+        perm = m.net._build_hybrid_block_perm(torch.randn(8, 16), torch.randn(8, 16), G=4)
+        assert sorted(perm.tolist()) == list(range(8))
+
+        tids, tmask = m.tokenize(caps, device=torch.device("cpu"))
+        out = m.net(patches, tids, tmask, repr_weight_scale=1.0)
+        assert torch.isfinite(out["total"]) and torch.isfinite(out["pmi_i2t_pos"])
+        assert float(out["repr_t2i"].item()) == 0.0 and float(out["infonce"].item()) == 0.0
+        out["total"].backward()
+
+        m.eval()
+        s_i2t = m.slow_i2t_token_logps(imgs_u8[:4], caps[:4], chunk=4)
+        for k in ("raw_ll", "uncond_pmi", "content_pmi"):
+            assert s_i2t[k].shape == (4, 4) and torch.isfinite(s_i2t[k]).all()
+        cand = torch.tensor([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=torch.long)
+        s_rr = Stage1EvalCallback._score_t2i_pairs(m, imgs_u8[:4], caps[:4], cand, chunk=4)
+        assert s_rr["content_pmi"].shape == (4, 2) and torch.isfinite(s_rr["content_pmi"]).all()
+
+
+
 
 

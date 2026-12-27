@@ -46,6 +46,9 @@ def main():
             "online_ema_let_t2i100_ar_txt",
             "online_jem_t2i100_ar_txt",
             "coca_ema_let_control",
+            "ema_let_ar_hardblk_symkl",
+            "ema_let_ar_klmi_hardblk_symkl",
+            "ema_let_mdlm3_hardblk_symkl",
         ],
     )
     p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")
