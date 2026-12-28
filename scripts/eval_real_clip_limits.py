@@ -159,6 +159,7 @@ def build_real_not_pairs(
     return pairs
 
 
+@torch.inference_mode()
 def evaluate_checkpoint_on_gallery(
     lit: Stage1LitModule,
     name: str,
