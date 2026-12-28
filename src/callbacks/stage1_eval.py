@@ -350,6 +350,10 @@ class Stage1EvalCallback(pl.Callback):
                 zi_p = F.normalize(zi.to(pl_module.device, dtype=torch.float32), dim=-1)
                 with torch.inference_mode(False), torch.autocast(pl_module.device.type, enabled=False):
                     zq_p_g = zq_p.clone()
+                    zi_p_g = zi_p.clone()
+                    zt_p_g = F.normalize(zt.to(pl_module.device, dtype=torch.float32), dim=-1).clone()
+                    k_part = 32 if not self.smoke else 4
+                    # T->I particle dropping
                     z_parts = eh.descend_particles(
                         lambda z: eh.energy_pairs(z, zq_p_g[:, None, :].expand_as(z)),
                         n_queries=zq_p_g.size(0),
@@ -360,9 +364,28 @@ class Stage1EvalCallback(pl.Callback):
                     )
                     top_p, avg_u = particle_ann_retrieve(
                         z_parts,
-                        zi_p.clone(),
+                        zi_p_g,
                         exact_energy_fn=lambda q, cand: eh.energy_pairs(cand, zq_p_g[q : q + 1].expand_as(cand)),
-                        k_per_particle=4,
+                        k_per_particle=k_part,
+                        top_k=10,
+                    )
+                    # I->T particle dropping
+                    zx_q = zi_p_g[: zq_p_g.size(0)].clone()
+                    extra_q_prior = 0.0 if eh.symmetric else 0.5
+                    z_parts_i2t = eh.descend_particles(
+                        lambda zq: eh.energy_pairs(zx_q[:, None, :].expand_as(zq), zq)
+                        + (extra_q_prior * zq.pow(2).sum(dim=-1) if extra_q_prior > 0 else 0.0),
+                        n_queries=zx_q.size(0),
+                        n_particles=12 if not self.smoke else 4,
+                        steps=25 if not self.smoke else 6,
+                        langevin_noise=0.15,
+                        seed=17,
+                    )
+                    top_p_i2t, avg_u_i2t = particle_ann_retrieve(
+                        z_parts_i2t,
+                        zt_p_g,
+                        exact_energy_fn=lambda q, cand: eh.energy_pairs(zx_q[q : q + 1].expand_as(cand), cand),
+                        k_per_particle=k_part,
                         top_k=10,
                     )
                 tgt_p = torch.arange(zq_p.size(0), device=pl_module.device)
@@ -370,6 +393,12 @@ class Stage1EvalCallback(pl.Callback):
                 metrics[f"eqm_part/{pool_name}/t2i_R5"] = float((top_p[:, :5] == tgt_p[:, None]).any(dim=1).float().mean().item())
                 metrics[f"eqm_part/{pool_name}/t2i_R10"] = float((top_p[:, :10] == tgt_p[:, None]).any(dim=1).float().mean().item())
                 metrics[f"eqm_part/{pool_name}/cand_frac"] = float(avg_u.item() / max(1, zi_p.size(0)))
+                own_dev = owner.to(pl_module.device)
+                hits_i2t = own_dev[top_p_i2t] == tgt_p[:, None]
+                metrics[f"eqm_part/{pool_name}/i2t_R1"] = float(hits_i2t[:, 0].float().mean().item())
+                metrics[f"eqm_part/{pool_name}/i2t_R5"] = float(hits_i2t[:, :5].any(dim=1).float().mean().item())
+                metrics[f"eqm_part/{pool_name}/i2t_R10"] = float(hits_i2t[:, :10].any(dim=1).float().mean().item())
+                metrics[f"eqm_part/{pool_name}/i2t_cand_frac"] = float(avg_u_i2t.item() / max(1, zt_p_g.size(0)))
 
         # ---------------- 3. Slow Standalone Generative Retrieval & Calibration + Full-Pool Top-20 Reranking
         if has_gt:

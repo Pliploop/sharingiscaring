@@ -66,6 +66,7 @@ class MatchedCLIP(nn.Module):
                 eqm_cutoff=0.6,
                 eqm_grad_scale=1.0,
                 init_score_scale=10.0,
+                symmetric=cfg.eqm_symmetric,
             )
             if cfg.use_eqm_energy
             else None
@@ -99,11 +100,17 @@ class MatchedCLIP(nn.Module):
             with torch.autocast(device_type=patches.device.type, enabled=False):
                 logits = self.energy_head.score_matrix(zm.float(), zt.float())
             loss_nce = 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
-            loss_eqm = (
-                self.energy_head.eqm_loss(zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False)
-                if self.cfg.w_eqm > 0
-                else patches.new_zeros(())
-            )
+            if self.cfg.w_eqm > 0:
+                if self.cfg.eqm_symmetric:
+                    loss_eqm = self.energy_head.eqm_loss_bidir(
+                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False
+                    )
+                else:
+                    loss_eqm = self.energy_head.eqm_loss(
+                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False
+                    )
+            else:
+                loss_eqm = patches.new_zeros(())
             scale = self.energy_head.log_score_scale.exp().clamp(0.5, 100.0)
             return {
                 "total": loss_nce + repr_weight_scale * self.cfg.w_eqm * loss_eqm,
@@ -804,6 +811,44 @@ def make_stage1_recipe(
             use_eqm_energy=True,
             eqm_hidden_dim=sz["repr_dim"],
             w_eqm=0.25,
+        )
+    if recipe == "eqm_clip_sym":
+        return "clip", MRePRConfig(
+            **shared,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            eqm_symmetric=True,
+            w_eqm=0.25,
+        )
+    if recipe == "eqm_mrepr_sym_ema_let85_rand32":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="random",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            eqm_symmetric=True,
+            w_eqm=0.25,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
         )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 

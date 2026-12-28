@@ -733,6 +733,7 @@ class MRePRConfig:
     w_infonce: float = 0.0  # optional InfoNCE contrastive loss (for matched CoCa + EMA-LeT control)
     use_eqm_energy: bool = False  # replace rank-d cosine dot product with explicit EqM-E neural energy E_theta(z_x, z_q)
     eqm_hidden_dim: int = 512
+    eqm_symmetric: bool = False  # Symmetric confining prior + bidirectional T->I & I->T EqM-E gradient matching
     w_eqm: float = 0.0  # Equilibrium Matching gradient-shaping loss weight on E_theta
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
@@ -793,6 +794,7 @@ class MultimodalRePR(nn.Module):
                 eqm_cutoff=0.6,
                 eqm_grad_scale=1.0,
                 init_score_scale=5.0,
+                symmetric=cfg.eqm_symmetric,
             )
             if cfg.use_eqm_energy
             else None
@@ -1942,7 +1944,10 @@ class MultimodalRePR(nn.Module):
 
         loss_eqm = patches.new_zeros(())
         if self.energy_head is not None and cfg.w_eqm > 0:
-            loss_eqm = self.energy_head.eqm_loss(r_i, r_t, n_draws=2, detach_target=True, detach_cond=False)
+            if cfg.eqm_symmetric:
+                loss_eqm = self.energy_head.eqm_loss_bidir(r_i, r_t, n_draws=2, detach_target=True, detach_cond=False)
+            else:
+                loss_eqm = self.energy_head.eqm_loss(r_i, r_t, n_draws=2, detach_target=True, detach_cond=False)
         losses["eqm"] = loss_eqm
 
         total = (

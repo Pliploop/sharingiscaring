@@ -51,11 +51,13 @@ class EqMEnergyHead(nn.Module):
         eqm_cutoff: float = 0.6,
         eqm_grad_scale: float = 1.0,
         init_score_scale: float = 5.0,
+        symmetric: bool = False,
     ):
         super().__init__()
         self.repr_dim = repr_dim
         self.eqm_cutoff = float(eqm_cutoff)
         self.eqm_grad_scale = float(eqm_grad_scale)
+        self.symmetric = bool(symmetric)
 
         # Pairwise smooth interaction trunk: [z_x, z_q, z_x * z_q, z_x - z_q] -> scalar residual energy
         self.inp = nn.Linear(4 * repr_dim, hidden_dim)
@@ -87,7 +89,10 @@ class EqMEnergyHead(nn.Module):
         for blk in self.blocks:
             h = blk(h)
         res_e = self.out_proj(F.silu(self.out_norm(h))).squeeze(-1)
-        quad = 0.5 * z_x.pow(2).sum(dim=-1)
+        if self.symmetric:
+            quad = 0.5 * (z_x.pow(2).sum(dim=-1) + z_q.pow(2).sum(dim=-1))
+        else:
+            quad = 0.5 * z_x.pow(2).sum(dim=-1)
         bilin = -self.bilinear_w * (z_x * z_q).sum(dim=-1)
         return quad + bilin + res_e
 
@@ -162,6 +167,51 @@ class EqMEnergyHead(nn.Module):
             )[0]
             target_grad = self.c_schedule(gamma) * (eps - zx)
             return (grad_z - target_grad).pow(2).sum(dim=-1).mean()
+
+    def eqm_loss_q(
+        self,
+        z_x: torch.Tensor,
+        z_q_clean: torch.Tensor,
+        n_draws: int = 2,
+        detach_target: bool = True,
+        detach_cond: bool = False,
+    ) -> torch.Tensor:
+        """Reverse-direction (I->T) Explicit Equilibrium Matching loss on grad_{z_q} E_theta(z_x, z_{q,gamma})."""
+        B, d = z_q_clean.shape
+        with torch.autocast(device_type=z_q_clean.device.type, enabled=False):
+            zx = F.normalize(z_x.detach() if detach_cond else z_x, dim=-1).float()
+            zq = F.normalize(z_q_clean.detach() if detach_target else z_q_clean, dim=-1).float()
+            if n_draws > 1:
+                zx = zx.repeat(n_draws, 1)
+                zq = zq.repeat(n_draws, 1)
+
+            N = zq.size(0)
+            gamma = torch.rand((N, 1), device=zq.device, dtype=torch.float32)
+            eps = torch.randn_like(zq) / math.sqrt(d)
+            zq_gamma = (gamma * zq + (1.0 - gamma) * eps).detach().requires_grad_(True)
+
+            e = self.energy_pairs(zx, zq_gamma)
+            grad_zq = torch.autograd.grad(
+                outputs=e.sum(),
+                inputs=zq_gamma,
+                create_graph=self.training,
+                retain_graph=self.training,
+            )[0]
+            target_grad = self.c_schedule(gamma) * (eps - zq)
+            return (grad_zq - target_grad).pow(2).sum(dim=-1).mean()
+
+    def eqm_loss_bidir(
+        self,
+        z_x_clean: torch.Tensor,
+        z_q_clean: torch.Tensor,
+        n_draws: int = 2,
+        detach_target: bool = True,
+        detach_cond: bool = False,
+    ) -> torch.Tensor:
+        """Symmetric bidirectional EqM-E loss: 0.5 * L_EqM(T->I) + 0.5 * L_EqM(I->T)."""
+        lx = self.eqm_loss(z_x_clean, z_q_clean, n_draws=n_draws, detach_target=detach_target, detach_cond=detach_cond)
+        lq = self.eqm_loss_q(z_x_clean, z_q_clean, n_draws=n_draws, detach_target=detach_target, detach_cond=detach_cond)
+        return 0.5 * (lx + lq)
 
     def descend_particles(
         self,

@@ -472,7 +472,7 @@ def test_stage2f_eqm_mrepr_and_eqm_clip():
         "a white cat sleeping on a wooden chair",
     ]
     patches = torch.randn(4, 196, 768)
-    for recipe in ("eqm_mrepr_ema_let85_rand32", "eqm_clip"):
+    for recipe in ("eqm_mrepr_ema_let85_rand32", "eqm_clip", "eqm_clip_sym", "eqm_mrepr_sym_ema_let85_rand32"):
         m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False)
         m.mcfg.k_neg = 3
         tids, tmask = m.tokenize(caps, device=torch.device("cpu"))
@@ -488,11 +488,16 @@ def test_stage2f_eqm_mrepr_and_eqm_clip():
         assert not torch.allclose(S_nat, S_cos)
         eh = m.net.energy_head
         assert eh is not None
+        assert eh.symmetric == ("_sym" in recipe)
         zq_n = torch.nn.functional.normalize(zt.float(), dim=-1)
         zi_n = torch.nn.functional.normalize(zi.float(), dim=-1)
         z_p = eh.descend_particles(lambda z: eh.energy_pairs(z, zq_n[:, None, :].expand_as(z)), n_queries=4, n_particles=4, steps=4)
         top_p, _ = particle_ann_retrieve(z_p, zi_n, exact_energy_fn=lambda q, c: eh.energy_pairs(c, zq_n[q : q + 1].expand_as(c)), k_per_particle=2, top_k=2)
         assert top_p.shape == (4, 2)
+        if eh.symmetric:
+            z_pq = eh.descend_particles(lambda zq: eh.energy_pairs(zi_n[:, None, :].expand_as(zq), zq), n_queries=4, n_particles=4, steps=4)
+            top_pq, _ = particle_ann_retrieve(z_pq, zq_n, exact_energy_fn=lambda q, c: eh.energy_pairs(zi_n[q : q + 1].expand_as(c), c), k_per_particle=2, top_k=2)
+            assert top_pq.shape == (4, 2)
 
 
 
