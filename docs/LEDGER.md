@@ -297,9 +297,29 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - `ema_let100_rand64_symkl` (`Online EMA+LeT 100% T→I` gen-only, unbiased random `G=64` half-batch, pure `SymKL(τ=0.35)`): **`16.58 GB`**, **`2553.5 ms/step`** (`~18.3h/25k`).
   - `ema_let85_unbiased_hardblk32_symkl` (`Online EMA+LeT 85%`, Pool-H / i.i.d. Pool-R `G=32` post-warmup with random-only `batch_lme` prior, pure `SymKL(τ=0.35)`): **`16.36 GB`**, **`2137.8 ms/step`** (`~15.4h/25k`).
 - **Active SLURM Jobs (`andrena`, 25k Base, `eval_every=5000`, `repr_every=1`, `lr=3e-4`):**
-  - `41996925` (`sic_s2e_r32`, `sbg10`, W&B `9atnsclk`): `ema_let85_rand32_symkl`
-  - `41996926` (`sic_s2e_r64`, `sbg9`, W&B `vpvkfih7`): `ema_let100_rand64_symkl`
-  - `41996927` (`sic_s2e_uh32`, `sbg9`, W&B `o052bn86`): `ema_let85_unbiased_hardblk32_symkl`
+  - `41996925` (`sic_s2e_r32`, `sbg10`, W&B `9atnsclk`, **COMPLETED `15h12m`, `0:0`**): `ema_let85_rand32_symkl` — **MONET `0.2192`** (all-time best single-stage pure-PMI, > 3-stage Iter-3 `0.2184`; RRc `0.2646` = `98.3%` CLIP), Flickr `0.0833` (RRc `0.1094` = `106.0%` CLIP), COCO `0.0514`, MH160 `0.5740/0.5896`, RankMe `33.4/26.5`, $G_T$ `0.0831`.
+  - `41996926` (`sic_s2e_r64`, `sbg9`, W&B `vpvkfih7`, `RUNNING`): `ema_let100_rand64_symkl`
+  - `41996927` (`sic_s2e_uh32`, `sbg9`, W&B `o052bn86`, **COMPLETED `15h19m`, `0:0`**): `ema_let85_unbiased_hardblk32_symkl` — MONET `0.2172` (RRc `0.2609`), **all-time pure-PMI OOD best Flickr `0.0905`** (RRc `0.1140` = `110.5%` CLIP) & **COCO `0.0531`** (`85.5%` CLIP), MH160 `0.5521/0.5865`, RankMe `33.3/26.2`, $G_T$ `0.0938`.
+
+---
+
+### S0-004 — CLIP-Limitations & `EqM-E` 2×2 Synthetic Stress-Test (`42127517`, COMPLETED `16m31s`, `0:0`) `[Preliminary — Single Seed]`
+- **Decision:** `RDR-012` | **Script:** `scripts/bench_clip_limits_2x2.py` | **Data:** `src/data/synthetic_clip_limits.py` (`N=8` patches, `P=32`, 2 bound entities + style + uncaptioned hidden factor + 4-mode super-hierarchy, `N_cat=1024`) | **Head:** `src/models/eqm_energy.py` (`EqMEnergyHead`, `d=16`, `B=128`, `2500` steps, `w_eqm=1.0`, `seed=17`) | **Artifact:** `/gpfs/scratch/acw749/sharing_is_caring/bench_clip_limits_2x2_42127517.json`
+
+| Variant | Spec R@1 (Full / Part / Stg2) | SwapAttr (Fast / Stg2) | OR Prec@10 (Full / Part) | OR Both@10 (Full / Part) | AND P@5 (Full / Part) | NOT P@5 / Viol@5 | MM Prec / Cov@10 (Full) | Edit Succ / Pres@5 | `eqm` @2.5k |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `CLIP` | `0.926` / — / — | `0.527` / — | `0.506` / — | `1.000` / — | `0.994` / — | `0.994` / `0.000` | `1.000 / 0.922` | `0.619 / 0.725` | — |
+| `MLP-CLIP` | `0.910` / `0.902` / — | `0.566` / — | `1.000` / `0.963` | `1.000` / `1.000` | `0.994` / `1.000` | `1.000` / `0.000` | `1.000 / 0.906` | `0.459 / 0.630` | — |
+| `EqM-CLIP` | `0.922` / `0.922` / — | `0.543` / — | `0.650` / `0.509` | `0.688` / `0.844` | `1.000` / `1.000` | `0.881` / `0.000` | `0.856 / 0.844` | `0.313 / 0.450` | `4.396` (spiked) |
+| `MRePR` | `0.934` / — / `0.992` | `0.566` / `1.000` | `0.516` / — | `0.938` / — | `1.000` / — | `1.000` / `0.000` | `1.000 / 0.828` | `0.619 / 0.756` | — |
+| `MLP-MRePR` | `0.910` / `0.910` / `0.992` | `0.578` / `1.000` | `1.000` / `0.863` | `1.000` / `1.000` | `1.000` / `0.994` | `1.000` / `0.000` | `1.000 / 0.844` | `0.561 / 0.775` | — |
+| **`EqM-MRePR`** | **`0.977` / `0.977` / `0.996`** | **`0.969` / `1.000`** | **`1.000` / `0.719`** | `0.875` / `0.844` | **`1.000` / `0.994`** | **`1.000` / `0.000`** | `1.000 / 0.859` | **`0.650 / 0.783`** | **`0.375`** |
+
+- **Key diagnostic observations:**
+  - **Strong synergistic interaction unique to `EqM-MRePR`:** `EqM-MRePR` converged smoothly (`eqm = 0.375`), jumped to **`0.977` 1-to-1 R@1** (both Full and sub-linear Particle-ANN touching only **`0.5%`** of the catalogue!), **`0.969` fast SwapAttr** (+44.2 pts over CLIP `0.527`, +42.6 pts over `EqM-CLIP` `0.543`, +39.1 pts over `MLP-MRePR` `0.578`!), **`1.000` Full `"A OR B"` / `"A AND B"` / `"A NOT B"`** (`0.000` violations), and best warm-start editing (`0.650 / 0.783`).
+  - **Binary InfoNCE + `EqM-E` interfered (`EqM-CLIP`):** `eqm` spiked to `4.396` at step 2500, degrading `OR` (`0.650`), `NOT` (`0.881`), `Edit` (`0.313`), and `RankMe` (`12.92`), while `SwapAttr` stayed at chance (`0.543`).
+  - **Caveats to follow up:** (1) `hidden_probe_acc` probed the 16-d cross-modal head `repr_media_cm` (`0.111–0.125`) rather than the shared visual encoder backbone `media_encoder` — backbone probe still needed; (2) `EqM-MRePR`'s sharp basins touched only `0.5–0.8%` of the catalogue on particle search, lowering `or_part_prec10` (`0.719` vs `1.000` full) — early Langevin exploration noise in NAG should widen multi-basin coverage; (3) single seed (`seed=17`) on synthetic data.
+
 
 
 

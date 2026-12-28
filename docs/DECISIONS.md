@@ -136,6 +136,19 @@
 - **Evidence:** `src/models/mrepr.py` (`_build_unbiased_hybrid_block_perm`, random-only `batch_lme`), `tests/test_stage1_pipeline.py` (11/11 passing), GPU smoke `41996229`, `docs/LEDGER.md` `S2-004`, `S2-004b`.
 
 
+### RDR-012: Synthetic 2×2 Validation of Explicit `EqM-E` Energy Fields (`EqM-MRePR` vs. `EqM-CLIP`)
+- **Date / Status:** 2026-12-28 | `Active`
+- **Context:** Stage 2e (`41996925`, `41996927`) closed pure-PMI fast-to-slow lag on 160-item subsets (`0.4–1.5` pts) and reached `0.2192` MONET / `0.0905` Flickr fast, while our own `G_T` reranker reached `0.2646` MONET (`98.3%` Base CLIP) and `0.1140` Flickr (`110.5%` Base CLIP) — proving a `4.5`-pt MONET / `2.35`-pt Flickr full-gallery loss from compressing high-rank generative PMI into a single rank-$d$ cosine vector. First-principles literature review (`docs/CONCEPTUAL_NOTES.md`) proposed replacing cosine similarity with an explicit neural energy field $E_\theta(z_x, z_q)$ shaped by **Equilibrium Matching (`EqM-E`)** (Wang & Du, arXiv:2510.02300) for unfixed multi-well landscapes, sub-linear GD+ANN search, and compositional algebra.
+- **Decision:** Built a 7-axis CLIP-limitations synthetic benchmark (`src/data/synthetic_clip_limits.py`) and explicit `EqMEnergyHead` (`src/models/eqm_energy.py`), and executed the full 6-model 2×2+ablation shootout (`CLIP`, `MLP-CLIP`, `EqM-CLIP`, `MRePR`, `MLP-MRePR`, `EqM-MRePR`; job `42127517`, `0:0`).
+- **Rationale:** Observed evidence (`42127517`) revealed a stark, asymmetric interaction:
+  - Under **binary InfoNCE** (`EqM-CLIP`), `eqm` loss destabilized/spiked (`4.396`), degrading `OR` (`0.650`), `NOT` (`0.881`), and `Edit` (`0.313`) while leaving `SwapAttr` at chance (`0.543`).
+  - Under **graded Generative PMI + `Online EMA+LeT`** (`EqM-MRePR`), `eqm` converged smoothly (`0.375`) and unlocked a massive compositional leap: **`0.977` 1-to-1 R@1** (both Full and Particle-ANN touching `0.5%` of the catalogue), **`0.969` fast SwapAttr** (vs `0.527` CLIP / `0.543` `EqM-CLIP` / `0.578` `MLP-MRePR`), **`1.000` Full `OR`/`AND`/`NOT` (`0.000` violations)**, and best warm-start editing (`0.650 / 0.783`), plus `0.996` Stage 2 R@1 and `1.000` Stage 2 SwapAttr.
+- **Rejected Alternatives:** Pivoting to SLAP or fixed-slot/vMF parametric heads; scaling `EqM-E` directly to MONET without first verifying `PMI + EqM-E` cooperation and `EqM-CLIP` vs `EqM-MRePR` on controlled synthetic data.
+- **Revisit When:** After (1) fixing backbone-vs-head probing + early Langevin exploration noise in NAG particle search + 3-seed synthetic replication (and lower-`d` *LIMIT* test), decide whether to promote `EqM-MRePR` directly to Base 25k MONET!
+- **Evidence:** `src/models/eqm_energy.py`, `src/data/synthetic_clip_limits.py`, `scripts/bench_clip_limits_2x2.py`, `tests/test_eqm_benchmark.py` (`2/2` passing), job `42127517`, `docs/LEDGER.md` `S0-004`, `docs/CONCEPTUAL_NOTES.md`.
+
+
+
 
 
 
