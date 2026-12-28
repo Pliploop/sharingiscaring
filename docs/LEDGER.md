@@ -318,7 +318,20 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
 - **Key diagnostic observations:**
   - **Strong synergistic interaction unique to `EqM-MRePR`:** `EqM-MRePR` converged smoothly (`eqm = 0.375`), jumped to **`0.977` 1-to-1 R@1** (both Full and sub-linear Particle-ANN touching only **`0.5%`** of the catalogue!), **`0.969` fast SwapAttr** (+44.2 pts over CLIP `0.527`, +42.6 pts over `EqM-CLIP` `0.543`, +39.1 pts over `MLP-MRePR` `0.578`!), **`1.000` Full `"A OR B"` / `"A AND B"` / `"A NOT B"`** (`0.000` violations), and best warm-start editing (`0.650 / 0.783`).
   - **Binary InfoNCE + `EqM-E` interfered (`EqM-CLIP`):** `eqm` spiked to `4.396` at step 2500, degrading `OR` (`0.650`), `NOT` (`0.881`), `Edit` (`0.313`), and `RankMe` (`12.92`), while `SwapAttr` stayed at chance (`0.543`).
-  - **Caveats to follow up:** (1) `hidden_probe_acc` probed the 16-d cross-modal head `repr_media_cm` (`0.111–0.125`) rather than the shared visual encoder backbone `media_encoder` — backbone probe still needed; (2) `EqM-MRePR`'s sharp basins touched only `0.5–0.8%` of the catalogue on particle search, lowering `or_part_prec10` (`0.719` vs `1.000` full) — early Langevin exploration noise in NAG should widen multi-basin coverage; (3) single seed (`seed=17`) on synthetic data.
+  - **3-Seed Verification + `EqM-CLIP-w02` Fairness + Annealed Langevin + Tight `d=8` *LIMIT* (`42132538`, COMPLETED `51m06s`, `0:0`) `[Verified on Synthetic]`:**
+    - **`d=16` (3 seeds `17, 42, 99`, mean ± std):**
+      - `CLIP`: SpecR1 `0.923±0.012`, SwapF `0.523±0.004`, OR_FullP `0.511±0.007`, AND `0.998`, NOT `0.998`, MM_Cov `0.938±0.016`, EditS5 `0.577±0.048`, BB_RankMe `35.37±0.13`.
+      - `EqM-CLIP (w=1.0)`: SpecR1 `0.923±0.010`, SwapF `0.538±0.006`, OR_FullP `0.675±0.023`, NOT `0.917`, EditS5 `0.277±0.072`, BB_RankMe `32.40±0.30` (spiked).
+      - `EqM-CLIP-w02 (w=0.2, clean eqm=0.157)`: SpecR1 `0.921±0.008`, SwapF **`0.514±0.025`** (still chance!), OR_FullP `0.949±0.020` / Part `0.786±0.041`, NOT `0.983`, EditS5 **`0.396±0.031`**, BB_RankMe `33.26±0.37`.
+      - `MRePR (cosine PMI)`: SpecR1 `0.935±0.006` (Stg2 `0.991`), SwapF `0.579±0.075`, OR_FullP `0.504±0.011`, AND `1.000`, NOT `1.000`, EditS5 `0.648±0.025`, BB_RankMe `36.58±0.14`.
+      - **`EqM-MRePR`:** SpecR1 **`0.979±0.002`** (Part **`0.979±0.002`**, Stg2 `0.991`), SwapF **`0.914±0.041`**, OR_FullP **`0.994±0.005`** / Part **`0.822±0.043`** (`92.7%` Both@10), AND **`1.000`**, NOT **`1.000`**, MM_Cov `0.922±0.054` / Part `0.896±0.045`, EditS5 `0.598±0.060` (Pres `0.733`), BB_RankMe **`37.44±0.66`**.
+    - **`d=8` DeepMind *LIMIT* Stress-Test (`seed=17`):**
+      - `CLIP`: SpecR1 `0.852`, SwapF `0.605`, OR_FullP `0.356`, AND `0.888`, NOT `0.863`, EditS5 `0.294`, BB_RankMe `30.69`.
+      - `EqM-CLIP-w02`: SpecR1 **`0.965`** (Part **`0.965`**, `0.4%` cand), SwapF `0.961`, OR_FullP `0.988` / Part `0.884`, AND **`0.994`**, NOT `0.994`, EditS5 `0.153`, BB_RankMe `31.20`.
+      - `MRePR`: SpecR1 `0.770` (Stg2 `0.996`), SwapF `0.535`, OR_FullP `0.350`, AND `0.950`, NOT `0.994`, EditS5 `0.256`, BB_RankMe `34.44`.
+      - `EqM-MRePR (w=1.0)`: SpecR1 `0.750` (R@5 `1.000`, Stg2 `0.988`; `w_eqm=1.0` heavy at `d=8`), SwapF **`0.980`**, OR_FullP **`0.991`** / Part `0.853` (`100%` Both@10), MM_Part **`1.000` Prec / `0.938` Cov**, NOT **`1.000`**, BB_RankMe **`36.80`**.
+  - **Real Flickr30K & COCO CLIP-Limitations Baseline (`42133378`, COMPLETED `10m04s`, `0:0`, `scripts/eval_real_clip_limits.py`):** Evaluated 6 completed Base 25k checkpoints. Pure-PMI Stage 2 (`S2e Arm1`) already beat Base CLIP on real Flickr30K `"A NOT B"` (`0.3425` vs `0.2575` P@5; **`3×` fewer violations `0.0175` vs `0.0525`**), and `Online EMA+LeT` boosted backbone `RankMe` `+21–23%` (`219–245` vs `181–199`) while tying CLIP on 32-concept COCO linear probing (`0.7405` vs `0.7412`). All existing cosine checkpoints collapsed on real `"A OR B"` (`0–1%` Both@10) and buried the 5th human caption past rank `1,395–3,495`, establishing the real-world target for `EqM-MRePR` on MONET.
+
 
 
 
