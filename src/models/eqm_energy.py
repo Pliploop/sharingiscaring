@@ -159,15 +159,18 @@ class EqMEnergyHead(nn.Module):
         steps: int = 30,
         step_size: float = 0.25,
         momentum: float = 0.75,
+        langevin_noise: float = 0.0,
         init_z: torch.Tensor | None = None,
         init_noise: float = 0.0,
         project_sphere: bool = True,
         seed: int = 0,
     ) -> torch.Tensor:
-        """Run Nesterov Accelerated Gradient (NAG) descent on energy_fn(z) for (n_queries, n_particles, d).
+        """Run Nesterov Accelerated Gradient (NAG) descent with optional annealed Langevin noise on energy_fn(z).
 
         Args:
             energy_fn: maps z of shape (n_queries, n_particles, d) -> scalar energies (n_queries, n_particles).
+            langevin_noise: initial exploration noise scale (annealed linearly to 0 over first 70% of steps)
+                            to encourage multi-basin spreading across disconnected energy wells.
             init_z: optional (n_queries, d) warm-start anchor (e.g. for local editing!).
         Returns:
             Converged unit-normalized particle coordinates (n_queries, n_particles, d).
@@ -183,6 +186,7 @@ class EqMEnergyHead(nn.Module):
             z = torch.randn((n_queries, n_particles, d), generator=g, device=dev) / math.sqrt(d)
 
         vel = torch.zeros_like(z)
+        noise_end = max(1, int(0.7 * steps))
         for t in range(steps):
             # Lookahead Nesterov step
             z_look = (z + momentum * vel).detach().requires_grad_(True)
@@ -195,6 +199,9 @@ class EqMEnergyHead(nn.Module):
             grad = grad * (gnorm.clamp_max(5.0) / gnorm)
             vel = momentum * vel - lr_t * grad
             z = z + vel
+            if langevin_noise > 0.0 and t < noise_end:
+                sigma_t = langevin_noise * (1.0 - float(t) / float(noise_end)) / math.sqrt(d)
+                z = z + torch.randn(z.shape, generator=g, device=dev) * sigma_t
             if project_sphere and (t == steps - 1 or z.norm(dim=-1).max().item() > 2.5):
                 z = F.normalize(z, dim=-1)
         return F.normalize(z.detach(), dim=-1)

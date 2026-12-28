@@ -90,9 +90,9 @@ class UnifiedBenchModel(nn.Module):
         super().__init__()
         self.variant = variant
         self.use_gen = variant in ("MRePR", "MLP-MRePR", "EqM-MRePR")
-        self.use_energy = variant in ("MLP-CLIP", "EqM-CLIP", "MLP-MRePR", "EqM-MRePR")
-        self.use_eqm = variant in ("EqM-CLIP", "EqM-MRePR")
-        self.w_eqm = float(w_eqm)
+        self.use_energy = variant in ("MLP-CLIP", "EqM-CLIP", "EqM-CLIP-w02", "MLP-MRePR", "EqM-MRePR")
+        self.use_eqm = variant in ("EqM-CLIP", "EqM-CLIP-w02", "EqM-MRePR")
+        self.w_eqm = 0.2 if variant == "EqM-CLIP-w02" else float(w_eqm)
 
         # Identical RoPEViT visual & text encoders across ALL 6 variants!
         cfg = MRePRConfig(
@@ -147,6 +147,12 @@ class UnifiedBenchModel(nn.Module):
 
     def encode_media_norm(self, patches: torch.Tensor) -> torch.Tensor:
         return F.normalize(self.backbone.encode_media(patches).float(), dim=-1)
+
+    def encode_media_backbone(self, patches: torch.Tensor) -> torch.Tensor:
+        """Pooled shared visual encoder backbone E_I(x) (before the cross-modal projection head)."""
+        toks, valid = self.backbone._encode_media_tokens(patches, keep=None)
+        from src.utils.masking import masked_mean_pool
+        return masked_mean_pool(toks, valid).float()
 
     def encode_text_norm(self, text_ids: torch.Tensor, text_mask: torch.Tensor) -> torch.Tensor:
         return F.normalize(self.backbone.encode_text(text_ids, text_mask).float(), dim=-1)
@@ -422,6 +428,7 @@ def evaluate_model(
             n_queries=Q_mm,
             n_particles=n_particles,
             steps=gd_steps,
+            langevin_noise=0.25,
             seed=2,
         )
         top_p_mm, avg_u_mm = _diverse_particle_top_k(
@@ -474,6 +481,7 @@ def evaluate_model(
             n_queries=Q_or,
             n_particles=n_particles,
             steps=gd_steps,
+            langevin_noise=0.25,
             seed=3,
         )
         top_p_or, _ = _diverse_particle_top_k(
@@ -635,11 +643,15 @@ def evaluate_model(
         res["edit_succ5"] = float(sum(succs) / Q_ed)
         res["edit_pres5"] = float(sum(press) / Q_ed)
 
-    # ---------------- 8. Feature Suppression Linear Probe (Uncaptioned Hidden Factor) ----------------
+    # ---------------- 8. Feature Suppression Linear Probe (Uncaptioned Hidden Factor: Head vs Backbone!) ----------------
     pt_tr, pt_te = suite["probe_train"], suite["probe_test"]
     z_tr = model.encode_media_norm(pt_tr["patches"].to(device))
     z_te = model.encode_media_norm(pt_te["patches"].to(device))
     res["hidden_probe_acc"] = _linear_probe_acc(z_tr, pt_tr["hidden"], z_te, pt_te["hidden"], num_classes=8)
+    bb_tr = model.encode_media_backbone(pt_tr["patches"].to(device))
+    bb_te = model.encode_media_backbone(pt_te["patches"].to(device))
+    res["backbone_hidden_probe"] = _linear_probe_acc(bb_tr, pt_tr["hidden"], bb_te, pt_te["hidden"], num_classes=8)
+    res["backbone_rankme"] = _rankme(model.encode_media_backbone(cat_patches))
 
     return res
 
@@ -749,7 +761,8 @@ def main():
         ("NOT_V5", "not_full_viol5"),
         ("SwapF", "swap_attr_fast"),
         ("EditS5", "edit_succ5"),
-        ("HidPrb", "hidden_probe_acc"),
+        ("BB_Hid", "backbone_hidden_probe"),
+        ("Hd_Hid", "hidden_probe_acc"),
         ("RankMe", "rankme_img"),
     ]
     hdr = f"{'Variant':10s} | " + " | ".join(f"{n:>8s}" for n, _ in cols)
