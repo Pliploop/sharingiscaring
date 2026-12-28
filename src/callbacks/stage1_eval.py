@@ -264,12 +264,12 @@ class Stage1EvalCallback(pl.Callback):
         assert isinstance(pl_module, Stage1LitModule)
         self._maybe_eval(trainer, pl_module, force=True)
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def run_full_eval(self, trainer: pl.Trainer, pl_module: Stage1LitModule, step: int):
         with pl_module.eager_eval():
             self._run_full_eval_impl(trainer, pl_module, step)
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def _run_full_eval_impl(self, trainer: pl.Trainer, pl_module: Stage1LitModule, step: int):
         t0 = time.time()
         dm = trainer.datamodule
@@ -338,6 +338,38 @@ class Stage1EvalCallback(pl.Callback):
                 for k_m, v_m in rm.items():
                     if k_m in ("i2t_R1", "i2t_R5", "i2t_R10", "t2i_R1", "t2i_R5", "t2i_R10", "mR", "auroc"):
                         metrics[f"fast_{readout}/{pool_name}/{k_m}"] = v_m
+
+            # 2b. Sub-linear EqM-E Particle-ANN retrieval check on monet_heldout & flickr30k
+            eh = getattr(pl_module.net, "energy_head", None)
+            if eh is not None and pool_name in ("monet_heldout", "flickr30k"):
+                from src.models.eqm_energy import particle_ann_retrieve
+
+                n_q_part = min(200 if not self.smoke else 8, len(texts))
+                first_cap_idx = [int((owner == i).nonzero()[0].item()) for i in range(min(n_q_part, len(imgs)))]
+                zq_p = F.normalize(zt[first_cap_idx].to(pl_module.device, dtype=torch.float32), dim=-1)
+                zi_p = F.normalize(zi.to(pl_module.device, dtype=torch.float32), dim=-1)
+                with torch.inference_mode(False), torch.autocast(pl_module.device.type, enabled=False):
+                    zq_p_g = zq_p.clone()
+                    z_parts = eh.descend_particles(
+                        lambda z: eh.energy_pairs(z, zq_p_g[:, None, :].expand_as(z)),
+                        n_queries=zq_p_g.size(0),
+                        n_particles=12 if not self.smoke else 4,
+                        steps=25 if not self.smoke else 6,
+                        langevin_noise=0.15,
+                        seed=17,
+                    )
+                    top_p, avg_u = particle_ann_retrieve(
+                        z_parts,
+                        zi_p.clone(),
+                        exact_energy_fn=lambda q, cand: eh.energy_pairs(cand, zq_p_g[q : q + 1].expand_as(cand)),
+                        k_per_particle=4,
+                        top_k=10,
+                    )
+                tgt_p = torch.arange(zq_p.size(0), device=pl_module.device)
+                metrics[f"eqm_part/{pool_name}/t2i_R1"] = float((top_p[:, 0] == tgt_p).float().mean().item())
+                metrics[f"eqm_part/{pool_name}/t2i_R5"] = float((top_p[:, :5] == tgt_p[:, None]).any(dim=1).float().mean().item())
+                metrics[f"eqm_part/{pool_name}/t2i_R10"] = float((top_p[:, :10] == tgt_p[:, None]).any(dim=1).float().mean().item())
+                metrics[f"eqm_part/{pool_name}/cand_frac"] = float(avg_u.item() / max(1, zi_p.size(0)))
 
         # ---------------- 3. Slow Standalone Generative Retrieval & Calibration + Full-Pool Top-20 Reranking
         if has_gt:

@@ -459,6 +459,43 @@ def test_stage2e_unbiased_pure_symkl_and_pool_rh_prior():
     assert torch.allclose(p1, p2, atol=1e-12)
 
 
+def test_stage2f_eqm_mrepr_and_eqm_clip():
+    """Verify eqm_mrepr_ema_let85_rand32 and eqm_clip forward, backward, native energy scoring, and particle descent."""
+    from src.models.eqm_energy import particle_ann_retrieve
+    from src.models.lit_stage1 import Stage1LitModule
+
+    torch.manual_seed(0)
+    caps = [
+        "a red dog running on green grass",
+        "a small blue boat on calm water",
+        "two people walking down a city street",
+        "a white cat sleeping on a wooden chair",
+    ]
+    patches = torch.randn(4, 196, 768)
+    for recipe in ("eqm_mrepr_ema_let85_rand32", "eqm_clip"):
+        m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False)
+        m.mcfg.k_neg = 3
+        tids, tmask = m.tokenize(caps, device=torch.device("cpu"))
+        out = m.net(patches, tids, tmask, repr_weight_scale=1.0)
+        assert torch.isfinite(out["total"]) and torch.isfinite(out["eqm"])
+        out["total"].backward()
+        m.eval()
+        zi = m.net.encode_media(patches).detach()
+        zt = m.net.encode_text(tids, tmask).detach()
+        S_nat = m.fast_similarity_from_embeds(zi, zt, mode="native")
+        S_cos = m.fast_similarity_from_embeds(zi, zt, mode="cosine")
+        assert S_nat.shape == (4, 4) and torch.isfinite(S_nat).all()
+        assert not torch.allclose(S_nat, S_cos)
+        eh = m.net.energy_head
+        assert eh is not None
+        zq_n = torch.nn.functional.normalize(zt.float(), dim=-1)
+        zi_n = torch.nn.functional.normalize(zi.float(), dim=-1)
+        z_p = eh.descend_particles(lambda z: eh.energy_pairs(z, zq_n[:, None, :].expand_as(z)), n_queries=4, n_particles=4, steps=4)
+        top_p, _ = particle_ann_retrieve(z_p, zi_n, exact_energy_fn=lambda q, c: eh.energy_pairs(c, zq_n[q : q + 1].expand_as(c)), k_per_particle=2, top_k=2)
+        assert top_p.shape == (4, 2)
+
+
+
 
 
 

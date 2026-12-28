@@ -205,39 +205,39 @@ def _build_kanban_data() -> list[dict]:
         {
             "id": "running",
             "title": "Running",
-            "subtitle": "3 unbiased pure-PMI Stage 2e Base 25k jobs on andrena (zero InfoNCE)",
+            "subtitle": "Stage 2f EqM-E Base 25k shootout (d=512, w_eqm=0.25) + final S2e Arm 2",
             "accent": C_REP,
             "live": True,
             "cards": [
                 {
-                    "id": "S2-004b-1",
-                    "stage": "stage2e",
-                    "tag": "Pure PMI · Running",
+                    "id": "S2-006a",
+                    "stage": "stage2f",
+                    "tag": "EqM-E · Running",
                     "tag_cls": "ok",
-                    "title": "Online EMA+LeT 85% + Unbiased Random G=32 + Pure SymKL (τ=0.35)",
-                    "purpose": "Cleanly isolates pure SymKL (removing MSE scale cap) + w_t2i=0 + 2× larger unbiased random blocks (K=31) on our reigning Online EMA+LeT 85% backbone.",
-                    "chips": ["16.4 GB", "G=32 rand", "~15.3h"],
-                    "prov": "41996925 · andrena/sbg10 · RDR-011",
+                    "title": "EqM-MRePR Base 25k (Online EMA+LeT 85% + Rand32 Pure SymKL + EqM-E)",
+                    "purpose": "Replaces rank-d cosine with an explicit EqM-E neural energy field (d=512, w_eqm=0.25, zero InfoNCE) to recover the 4.5-pt full-gallery MONET / 2.35-pt Flickr cosine loss and unlock multi-mode Particle-ANN + AND/NOT/OR algebra.",
+                    "chips": ["16.6 GB", "+0.8 ms/st", "~15.5h"],
+                    "prov": "42142401 · andrena · RDR-012",
+                },
+                {
+                    "id": "S2-006b",
+                    "stage": "stage2f",
+                    "tag": "EqM-E · Control",
+                    "tag_cls": "run",
+                    "title": "EqM-CLIP Base 25k (Matched ViT-B InfoNCE + EqM-E, w_eqm=0.25)",
+                    "purpose": "Matched discriminative control completing the real-image 2×2 matrix (CLIP, EqM-CLIP, S2e MRePR, EqM-MRePR) on MONET and real Flickr30K/COCO CLIP-limitations eval.",
+                    "chips": ["6.0 GB", "d=512", "~4.6h"],
+                    "prov": "42142402 · andrena · RDR-012",
                 },
                 {
                     "id": "S2-004b-2",
                     "stage": "stage2e",
-                    "tag": "Pure PMI · Running",
+                    "tag": "Pure PMI · Final 1h",
                     "tag_cls": "run",
                     "title": "Online EMA+LeT 100% Gen-Only + Unbiased Random G=64 + Pure SymKL",
-                    "purpose": "Scales unbiased PMI blocks to half-batch G=64 (K=63, 4× larger than 41600058) while keeping 100% T→I strictly as generative loss & bidirectional reranker.",
-                    "chips": ["16.6 GB", "G=64 rand", "~18.3h"],
+                    "purpose": "Finishing final ~1h of 25k (0.1844 MONET / 0.0780 Flickr @20k; trails G=32 85% winners).",
+                    "chips": ["16.6 GB", "G=64 rand", "@20k+"],
                     "prov": "41996926 · andrena/sbg9 · RDR-011",
-                },
-                {
-                    "id": "S2-004b-3",
-                    "stage": "stage2e",
-                    "tag": "Pure PMI · Running",
-                    "tag_cls": "run",
-                    "title": "Online EMA+LeT 85% + Fixed Pool-H/Pool-R Unbiased HardBlk32 + Pure SymKL",
-                    "purpose": "Fixes Stage 2d's marginal bias: splits batch into Pool H (hard clusters) + exact i.i.d. Pool R (random) post-warmup, computing batch_lme prior strictly over Pool R.",
-                    "chips": ["16.4 GB", "Pool-H/R fix", "~15.4h"],
-                    "prov": "41996927 · andrena/sbg9 · RDR-011",
                 },
             ],
         },
@@ -247,6 +247,26 @@ def _build_kanban_data() -> list[dict]:
             "subtitle": "Completed execution awaiting researcher sign-off",
             "accent": C_RR,
             "cards": [
+                {
+                    "id": "S0-004",
+                    "stage": "stage2f",
+                    "tag": "Verified · 3 Seeds",
+                    "tag_cls": "ok",
+                    "title": "CLIP-Limitations 2×2 Synthetic Suite & Real Flickr30K/COCO Baseline",
+                    "purpose": "3-seed synthetic Verified: EqM-MRePR beat CLIP & clean EqM-CLIP-w02 on Spec R@1 (0.979 vs 0.923/0.921, 0.5% cand), SwapAttr (0.914 vs 0.523/0.514), OR (0.994 vs 0.511), AND/NOT (1.000), Edit (0.598 vs 0.396), and BB RankMe (37.4). Real Flickr/COCO (6 ckpts): S2e Stage 2 beat CLIP on NOT (0.343 vs 0.258, 3× fewer violations); all cosine models collapsed on real OR (0–1%).",
+                    "chips": ["Swap 0.914", "OR 0.994", "Real NOT 3×↓"],
+                    "prov": "42127517 · 42132538 · 42133378 · RDR-012",
+                },
+                {
+                    "id": "S2-004b",
+                    "stage": "stage2e",
+                    "tag": "Best Pure-PMI · 25k",
+                    "tag_cls": "ok",
+                    "title": "Stage 2e Unbiased Pure-PMI G=32 Winners (2/3 Complete 25k)",
+                    "purpose": "Rand32 (41996925) set new single-stage pure-PMI MONET best 0.2192 (> 3-stage Iter-3 0.2184; RRc 0.2646 = 98.3% CLIP); UnbiasedHard32 (41996927) set new OOD pure-PMI bests: Flickr 0.0905 (RRc 0.1140 = 110.5% CLIP) & COCO 0.0531.",
+                    "chips": ["MONET 0.2192", "Flickr 0.0905", "RR 110.5% CLIP"],
+                    "prov": "41996925 · 41996927 · RDR-011",
+                },
                 {
                     "id": "S2-004",
                     "stage": "stage2d",
@@ -1144,7 +1164,7 @@ def build():
         <div class="de-grid">{de_html}</div>
       </details>
 
-      <h2 class="sec">2. Research Decision Records (RDR-011 → RDR-001)</h2>
+      <h2 class="sec">2. Research Decision Records (RDR-012 → RDR-001)</h2>
       <div class="rdr-list">{"".join(rdr_cards)}</div>
     </section>
     """
@@ -1303,7 +1323,8 @@ def build():
     <div class="kb-bar">
       <div class="kb-filters" role="group" aria-label="Filter cards by stage">
         <button type="button" class="kb-fbtn active" data-stage="all">All</button>
-        <button type="button" class="kb-fbtn" data-stage="stage2e">Active / Stage 2e</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2f">Active / Stage 2f EqM</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2e">Stage 2e</button>
         <button type="button" class="kb-fbtn" data-stage="stage2d">Stage 2d</button>
         <button type="button" class="kb-fbtn" data-stage="stage2c">Stage 2c</button>
         <button type="button" class="kb-fbtn" data-stage="stage2b">Stage 2b</button>

@@ -91,28 +91,41 @@ class EqMEnergyHead(nn.Module):
         bilin = -self.bilinear_w * (z_x * z_q).sum(dim=-1)
         return quad + bilin + res_e
 
-    def energy_matrix(self, z_x: torch.Tensor, z_q: torch.Tensor, chunk_q: int = 128) -> torch.Tensor:
-        """Compute full (N_x, N_q) energy matrix E_theta(z_x[i], z_q[j])."""
+    def energy_matrix(
+        self, z_x: torch.Tensor, z_q: torch.Tensor, chunk_q: int = 128, chunk_x: int = 1024
+    ) -> torch.Tensor:
+        """Compute full (N_x, N_q) energy matrix E_theta(z_x[i], z_q[j]) with bounded peak memory."""
         nx, d = z_x.shape
         nq = z_q.size(0)
-        out = []
-        for s in range(0, nq, chunk_q):
-            zq_c = z_q[s : s + chunk_q]
-            c = zq_c.size(0)
-            zx_exp = z_x[:, None, :].expand(nx, c, d).reshape(nx * c, d)
-            zq_exp = zq_c[None, :, :].expand(nx, c, d).reshape(nx * c, d)
-            out.append(self.energy_pairs(zx_exp, zq_exp).reshape(nx, c))
-        return torch.cat(out, dim=1)
+        if nx <= chunk_x and nq <= chunk_q:
+            zx_exp = z_x[:, None, :].expand(nx, nq, d).reshape(nx * nq, d)
+            zq_exp = z_q[None, :, :].expand(nx, nq, d).reshape(nx * nq, d)
+            return self.energy_pairs(zx_exp, zq_exp).reshape(nx, nq)
+        rows = []
+        for sx in range(0, nx, chunk_x):
+            zx_c = z_x[sx : sx + chunk_x]
+            cx = zx_c.size(0)
+            cols = []
+            for sq in range(0, nq, chunk_q):
+                zq_c = z_q[sq : sq + chunk_q]
+                cq = zq_c.size(0)
+                zx_exp = zx_c[:, None, :].expand(cx, cq, d).reshape(cx * cq, d)
+                zq_exp = zq_c[None, :, :].expand(cx, cq, d).reshape(cx * cq, d)
+                cols.append(self.energy_pairs(zx_exp, zq_exp).reshape(cx, cq))
+            rows.append(torch.cat(cols, dim=1))
+        return torch.cat(rows, dim=0)
 
     def score_pairs(self, z_x: torch.Tensor, z_q: torch.Tensor) -> torch.Tensor:
         """Compatibility score = -alpha * E_theta(z_x, z_q) (higher = more compatible)."""
         alpha = self.log_score_scale.exp().clamp(0.5, 100.0)
         return -alpha * self.energy_pairs(z_x, z_q)
 
-    def score_matrix(self, z_x: torch.Tensor, z_q: torch.Tensor, chunk_q: int = 128) -> torch.Tensor:
+    def score_matrix(
+        self, z_x: torch.Tensor, z_q: torch.Tensor, chunk_q: int = 128, chunk_x: int = 1024
+    ) -> torch.Tensor:
         """Compatibility score matrix (N_x, N_q) = -alpha * E_theta(z_x, z_q)."""
         alpha = self.log_score_scale.exp().clamp(0.5, 100.0)
-        return -alpha * self.energy_matrix(z_x, z_q, chunk_q=chunk_q)
+        return -alpha * self.energy_matrix(z_x, z_q, chunk_q=chunk_q, chunk_x=chunk_x)
 
     def eqm_loss(
         self,
@@ -122,35 +135,34 @@ class EqMEnergyHead(nn.Module):
         detach_target: bool = True,
         detach_cond: bool = False,
     ) -> torch.Tensor:
-        """Explicit Equilibrium Matching loss on E_theta(z_gamma, z_q).
+        """Explicit Equilibrium Matching loss on E_theta(z_gamma, z_q) in pure fp32 for stable 2nd-order grads.
 
         Target clean embeddings z_x_clean are L2-normalized onto S^{d-1} and detached by default so EqM-E
         cannot collapse z_x -> 0; noise eps ~ N(0, I/d) has unit expected norm matching S^{d-1}.
         """
         B, d = z_x_clean.shape
-        zx = F.normalize(z_x_clean.detach() if detach_target else z_x_clean, dim=-1).float()
-        zq = F.normalize(z_q.detach() if detach_cond else z_q, dim=-1).float()
-        if n_draws > 1:
-            zx = zx.repeat(n_draws, 1)
-            zq = zq.repeat(n_draws, 1)
+        with torch.autocast(device_type=z_x_clean.device.type, enabled=False):
+            zx = F.normalize(z_x_clean.detach() if detach_target else z_x_clean, dim=-1).float()
+            zq = F.normalize(z_q.detach() if detach_cond else z_q, dim=-1).float()
+            if n_draws > 1:
+                zx = zx.repeat(n_draws, 1)
+                zq = zq.repeat(n_draws, 1)
 
-        N = zx.size(0)
-        gamma = torch.rand((N, 1), device=zx.device, dtype=torch.float32)
-        eps = torch.randn_like(zx) / math.sqrt(d)
-        z_gamma = (gamma * zx + (1.0 - gamma) * eps).detach().requires_grad_(True)
+            N = zx.size(0)
+            gamma = torch.rand((N, 1), device=zx.device, dtype=torch.float32)
+            eps = torch.randn_like(zx) / math.sqrt(d)
+            z_gamma = (gamma * zx + (1.0 - gamma) * eps).detach().requires_grad_(True)
 
-        e = self.energy_pairs(z_gamma, zq)
-        grad_z = torch.autograd.grad(
-            outputs=e.sum(),
-            inputs=z_gamma,
-            create_graph=self.training,
-            retain_graph=self.training,
-        )[0]
-        target_grad = self.c_schedule(gamma) * (eps - zx)
-        # Scale by d so loss magnitude is dimension-independent (~O(1))
-        return (grad_z - target_grad).pow(2).sum(dim=-1).mean()
+            e = self.energy_pairs(z_gamma, zq)
+            grad_z = torch.autograd.grad(
+                outputs=e.sum(),
+                inputs=z_gamma,
+                create_graph=self.training,
+                retain_graph=self.training,
+            )[0]
+            target_grad = self.c_schedule(gamma) * (eps - zx)
+            return (grad_z - target_grad).pow(2).sum(dim=-1).mean()
 
-    @torch.enable_grad()
     def descend_particles(
         self,
         energy_fn: Callable[[torch.Tensor], torch.Tensor],
@@ -175,36 +187,37 @@ class EqMEnergyHead(nn.Module):
         Returns:
             Converged unit-normalized particle coordinates (n_queries, n_particles, d).
         """
-        dev = self.inp.weight.device
-        d = self.repr_dim
-        g = torch.Generator(device=dev).manual_seed(seed)
-        if init_z is not None:
-            z = init_z[:, None, :].expand(n_queries, n_particles, d).clone().float()
-            if init_noise > 0:
-                z = z + torch.randn(z.shape, generator=g, device=dev) * (init_noise / math.sqrt(d))
-        else:
-            z = torch.randn((n_queries, n_particles, d), generator=g, device=dev) / math.sqrt(d)
+        with torch.inference_mode(False), torch.enable_grad():
+            dev = self.inp.weight.device
+            d = self.repr_dim
+            g = torch.Generator(device=dev).manual_seed(seed)
+            if init_z is not None:
+                z = init_z.detach().clone()[:, None, :].expand(n_queries, n_particles, d).clone().float()
+                if init_noise > 0:
+                    z = z + torch.randn(z.shape, generator=g, device=dev) * (init_noise / math.sqrt(d))
+            else:
+                z = torch.randn((n_queries, n_particles, d), generator=g, device=dev) / math.sqrt(d)
 
-        vel = torch.zeros_like(z)
-        noise_end = max(1, int(0.7 * steps))
-        for t in range(steps):
-            # Lookahead Nesterov step
-            z_look = (z + momentum * vel).detach().requires_grad_(True)
-            e = energy_fn(z_look)
-            grad = torch.autograd.grad(e.sum(), z_look, create_graph=False)[0]
-            # Mild step-size cosine decay for crisp well settling
-            lr_t = step_size * (0.2 + 0.8 * 0.5 * (1.0 + math.cos(math.pi * t / max(steps, 1))))
-            # Clamp extreme gradient norms (important under negative prompting / ascent!)
-            gnorm = grad.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-            grad = grad * (gnorm.clamp_max(5.0) / gnorm)
-            vel = momentum * vel - lr_t * grad
-            z = z + vel
-            if langevin_noise > 0.0 and t < noise_end:
-                sigma_t = langevin_noise * (1.0 - float(t) / float(noise_end)) / math.sqrt(d)
-                z = z + torch.randn(z.shape, generator=g, device=dev) * sigma_t
-            if project_sphere and (t == steps - 1 or z.norm(dim=-1).max().item() > 2.5):
-                z = F.normalize(z, dim=-1)
-        return F.normalize(z.detach(), dim=-1)
+            vel = torch.zeros_like(z)
+            noise_end = max(1, int(0.7 * steps))
+            for t in range(steps):
+                # Lookahead Nesterov step
+                z_look = (z + momentum * vel).detach().clone().requires_grad_(True)
+                e = energy_fn(z_look)
+                grad = torch.autograd.grad(e.sum(), z_look, create_graph=False)[0]
+                # Mild step-size cosine decay for crisp well settling
+                lr_t = step_size * (0.2 + 0.8 * 0.5 * (1.0 + math.cos(math.pi * t / max(steps, 1))))
+                # Clamp extreme gradient norms (important under negative prompting / ascent!)
+                gnorm = grad.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                grad = grad * (gnorm.clamp_max(5.0) / gnorm)
+                vel = momentum * vel - lr_t * grad
+                z = z + vel
+                if langevin_noise > 0.0 and t < noise_end:
+                    sigma_t = langevin_noise * (1.0 - float(t) / float(noise_end)) / math.sqrt(d)
+                    z = z + torch.randn(z.shape, generator=g, device=dev) * sigma_t
+                if project_sphere and (t == steps - 1 or z.norm(dim=-1).max().item() > 2.5):
+                    z = F.normalize(z, dim=-1)
+            return F.normalize(z.detach(), dim=-1)
 
 
 def particle_ann_retrieve(

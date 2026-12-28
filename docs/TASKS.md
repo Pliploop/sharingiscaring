@@ -7,12 +7,18 @@
 - **S3-001 Stage 3 Audio/Music Transfer:** transfer the locked single-stage generative PMI method to `AudioSetCaps`, `WavCaps`, `Song Describer`, and `FGMCaps` vs matched `CLAP`/`PLAP` (including controllable generative query sampling).
 
 ## Running
-- **S2-004b Stage 2e Unbiased Pure-PMI Base Round (W&B `stage2e-pure-pmi-base`, `RDR-011`, 25k Base on `andrena`, zero InfoNCE, zero stopword lists):**
-  - `41996925` (`sic_s2e_r32`, `ema_let85_rand32_symkl`): `Online EMA+LeT 85%` + pure `SymKL(τ=0.35)` + `w_t2i=0` + unbiased random `G=32` (`K=31`, `16.4 GB`, `~15.3h`).
-  - `41996926` (`sic_s2e_r64`, `ema_let100_rand64_symkl`): `Online EMA+LeT + 100% T→I` gen-only + pure `SymKL(τ=0.35)` + unbiased random `G=64` (`K=63` half-batch, `16.6 GB`, `~18.3h`).
-  - `41996927` (`sic_s2e_uh32`, `ema_let85_unbiased_hardblk32_symkl`): `Online EMA+LeT 85%` + pure `SymKL(τ=0.35)` + post-warmup Pool-H / i.i.d. Pool-R `G=32` with exact random-only `batch_lme` prior (`16.4 GB`, `~15.4h`).
+- **S2-006 Stage 2f Explicit `EqM-E` Multi-Mode Energy Field Base 25k MONET Shootout (`d=512`, `w_eqm=0.25`, W&B `stage2f-eqm-base`, `RDR-012`):**
+  - `42142401` (`sic_s2f_eqmm`, `eqm_mrepr_ema_let85_rand32`): `Online EMA+LeT 85%` + `G=32` pure `SymKL` + `EqMEnergyHead(512)` (ZERO InfoNCE, `16.6 GB`, `~15.5h`, `+0.8 ms/step` overhead).
+  - `42142402` (`sic_s2f_eqmc`, `eqm_clip`): exact ViT-B `MatchedCLIP` + `EqMEnergyHead(512)` (`6.0 GB`, `~4.6h`, completes real-image 2×2 matrix).
+- **S2-004b Stage 2e Arm 2 (`41996926`, `sic_s2e_r64`, `sbg9`, ~1h remaining):** `ema_let100_rand64_symkl` (`0.1844` MONET @20k).
 
 ## Agent Done (Needs Review)
+- **S0-004 CLIP-Limitations 2×2 Synthetic Verification (`42127517` + 3-seed & `d=8` `42132538`) & Real Flickr30K/COCO Baseline (`42133378`, `RDR-012`):**
+  - **3-seed Synthetic (`d=16`, Verified):** `EqM-MRePR` beat both `CLIP` and clean `EqM-CLIP-w02` on Spec R@1 (`0.979±0.002` Full & Particle-ANN vs `0.923`/`0.921`), `SwapAttr` (`0.914±0.041` vs `0.523`/`0.514`), `"A OR B"` (`0.994` Full / `0.822` Part vs `0.511`), `"A AND B"` (`1.000`), `"A NOT B"` (`1.000`), Edit (`0.598` vs `0.396`), and Backbone `RankMe` (`37.44`).
+  - **Real Flickr30K/COCO Baseline (6 Base 25k checkpoints):** Pure-PMI Stage 2 (`S2e Arm1`) already beat Base CLIP on real `"A NOT B"` (`0.3425` vs `0.2575` P@5, `3×` fewer violations) with `+21%` higher Backbone `RankMe`. All cosine checkpoints collapsed on real `"A OR B"` (`0–1%` Both@10).
+- **S2-004b Stage 2e Pure-PMI `G=32` Winners (2/3 COMPLETED 25k, `RDR-011`):**
+  - `41996925` (`S2e Arm1 Rand32`): new all-time single-stage pure-PMI MONET best **`0.2192`** (beating 3-stage Iter-3 `0.2184`; RRc `0.2646` = `98.3%` CLIP), `MH160 = 0.574/0.590`.
+  - `41996927` (`S2e Arm3 UnbiasedHard32`): new all-time pure-PMI OOD best **Flickr `0.0905`** (RRc `0.1140` = `110.5%` CLIP) & **COCO `0.0531`** (`85.5%` CLIP).
 - **S2-004 Stage 2d Pure-PMI Diagnostic Round (3/3 Canceled @16.5–19k after Step-15k Audit, `RDR-010 → RDR-011`):**
   - Caught exact math bug: packing 15 nearest neighbors into `batch_lme`'s `logsumexp` biased $\log \hat{P}(T_j)$ upward (`pmi_pos` `3.22 → 2.07`, `G_T` `0.083 → 0.054`, `RankMe` `32.4 → 27.6`), while Arm 2 (`D_KL` MI) blew up `pmi_neg` (`-12.6`) and Arm 3 (MDLM3) stalled at `gen_text = 6.43`. Positive signal preserved: pure `SymKL` + `w_t2i=0` lifted `repr_scale` (`9.9 → 12.6`), cut modality gap (`0.87 → 0.54`), and closed fast-to-slow lag (`FL160` fast `0.204 > 0.188` slow).
 - **S2-003 Stage 2c Flagship Synthesis & Matched CoCa Control (3/3 COMPLETED 25k, `RDR-009`, W&B `stage2c-flagship-base`):**

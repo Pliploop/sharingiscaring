@@ -20,6 +20,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoTokenizer
 
+from src.models.eqm_energy import EqMEnergyHead
 from src.models.iter2_teacher import FrozenIter1Teacher
 from src.models.mrepr import MRePRConfig, MultimodalRePR, patchify_images
 from src.models.unified_let import UnifiedLeTWithStudent
@@ -57,6 +58,18 @@ class MatchedCLIP(nn.Module):
         self.repr_media_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
         self.repr_text_cm = nn.Linear(cfg.enc_dim, cfg.repr_dim, bias=False)
         self.logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
+        self.energy_head: EqMEnergyHead | None = (
+            EqMEnergyHead(
+                repr_dim=cfg.repr_dim,
+                hidden_dim=cfg.eqm_hidden_dim,
+                num_blocks=3,
+                eqm_cutoff=0.6,
+                eqm_grad_scale=1.0,
+                init_score_scale=10.0,
+            )
+            if cfg.use_eqm_energy
+            else None
+        )
 
     def encode_media(self, patches: torch.Tensor) -> torch.Tensor:
         B, N, _ = patches.shape
@@ -70,12 +83,36 @@ class MatchedCLIP(nn.Module):
         h = self.text_encoder(self.text_emb(text_ids), attention_mask=text_mask, positions=pos)
         return self.repr_text_cm(masked_mean_pool(h, text_mask))
 
-    def forward(self, patches: torch.Tensor, text_ids: torch.Tensor, text_mask: torch.Tensor) -> dict[str, torch.Tensor]:
-        zm = F.normalize(self.encode_media(patches), dim=-1)
-        zt = F.normalize(self.encode_text(text_ids, text_mask), dim=-1)
+    def forward(
+        self,
+        patches: torch.Tensor,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        repr_weight_scale: float = 1.0,
+    ) -> dict[str, torch.Tensor]:
+        zm_raw = self.encode_media(patches)
+        zt_raw = self.encode_text(text_ids, text_mask)
+        zm = F.normalize(zm_raw, dim=-1)
+        zt = F.normalize(zt_raw, dim=-1)
+        labels = torch.arange(patches.size(0), device=patches.device)
+        if self.energy_head is not None:
+            with torch.autocast(device_type=patches.device.type, enabled=False):
+                logits = self.energy_head.score_matrix(zm.float(), zt.float())
+            loss_nce = 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
+            loss_eqm = (
+                self.energy_head.eqm_loss(zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False)
+                if self.cfg.w_eqm > 0
+                else patches.new_zeros(())
+            )
+            scale = self.energy_head.log_score_scale.exp().clamp(0.5, 100.0)
+            return {
+                "total": loss_nce + repr_weight_scale * self.cfg.w_eqm * loss_eqm,
+                "infonce": loss_nce.detach(),
+                "eqm": loss_eqm.detach(),
+                "logit_scale": scale.detach(),
+            }
         scale = self.logit_scale.exp().clamp(max=100.0)
         logits = scale * (zm.float() @ zt.float().T)
-        labels = torch.arange(patches.size(0), device=patches.device)
         loss = 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
         return {"total": loss, "logit_scale": scale.detach()}
 
@@ -730,6 +767,44 @@ def make_stage1_recipe(
             w_t2i=0.0,
             w_i2i=0.0,
         )
+    # Stage 2f Explicit EqM-E Multi-Mode Energy Field Recipes (RDR-012, exact repr_dim=512 on Base):
+    # Real-image 2x2 matrix completing Base CLIP & S2e Arm1 with EqM-MRePR (zero InfoNCE) and EqM-CLIP!
+    if recipe == "eqm_mrepr_ema_let85_rand32":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="random",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            w_eqm=0.25,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "eqm_clip":
+        return "clip", MRePRConfig(
+            **shared,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            w_eqm=0.25,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 
@@ -876,7 +951,8 @@ class Stage1LitModule(pl.LightningModule):
             text_ids, text_mask = self.tokenize(batch["texts"], fixed_length=self._compiled)
 
         if self.model_kind == "clip":
-            out = self.net(patches, text_ids, text_mask)
+            ramp = min(1.0, float(self.global_step + 1) / max(1, self.hparams.warmup_steps))
+            out = self.net(patches, text_ids, text_mask, repr_weight_scale=ramp)
         else:
             gen_warm = max(0, int(self.hparams.gen_warmup_steps))
             repr_every = max(1, int(self.hparams.repr_every_n_steps))
@@ -989,6 +1065,16 @@ class Stage1LitModule(pl.LightningModule):
             zt = z_txt.float() - (0.0 if ref_txt_mean is None else ref_txt_mean.float())
             return F.normalize(zi, dim=-1) @ F.normalize(zt, dim=-1).T
         if mode == "native":
+            eh = getattr(self.net, "energy_head", None)
+            if eh is not None:
+                orig_dev = z_img.device
+                zi_n = F.normalize(z_img.to(self.device, dtype=torch.float32), dim=-1)
+                zt_n = F.normalize(z_txt.to(self.device, dtype=torch.float32), dim=-1)
+                with torch.inference_mode(), torch.autocast(
+                    self.device.type, dtype=torch.bfloat16, enabled=(self.device.type == "cuda")
+                ):
+                    S = eh.score_matrix(zi_n, zt_n, chunk_q=128, chunk_x=512).float()
+                return S.to(orig_dev)
             if self.model_kind == "clip" or self.mcfg.repr_cosine:
                 return F.normalize(z_img.float(), dim=-1) @ F.normalize(z_txt.float(), dim=-1).T
             return z_img.float() @ z_txt.float().T

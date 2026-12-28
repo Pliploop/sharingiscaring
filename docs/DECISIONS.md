@@ -144,8 +144,8 @@
   - Under **binary InfoNCE** (`EqM-CLIP`), `eqm` loss destabilized/spiked (`4.396`), degrading `OR` (`0.650`), `NOT` (`0.881`), and `Edit` (`0.313`) while leaving `SwapAttr` at chance (`0.543`).
   - Under **graded Generative PMI + `Online EMA+LeT`** (`EqM-MRePR`), `eqm` converged smoothly (`0.375`) and unlocked a massive compositional leap: **`0.977` 1-to-1 R@1** (both Full and Particle-ANN touching `0.5%` of the catalogue), **`0.969` fast SwapAttr** (vs `0.527` CLIP / `0.543` `EqM-CLIP` / `0.578` `MLP-MRePR`), **`1.000` Full `OR`/`AND`/`NOT` (`0.000` violations)**, and best warm-start editing (`0.650 / 0.783`), plus `0.996` Stage 2 R@1 and `1.000` Stage 2 SwapAttr.
 - **Rejected Alternatives:** Pivoting to SLAP or fixed-slot/vMF parametric heads; scaling `EqM-E` directly to MONET without first verifying `PMI + EqM-E` cooperation and `EqM-CLIP` vs `EqM-MRePR` on controlled synthetic data.
-- **Revisit When:** After (1) fixing backbone-vs-head probing + early Langevin exploration noise in NAG particle search + 3-seed synthetic replication (and lower-`d` *LIMIT* test), decide whether to promote `EqM-MRePR` directly to Base 25k MONET!
-- **Evidence:** `src/models/eqm_energy.py`, `src/data/synthetic_clip_limits.py`, `scripts/bench_clip_limits_2x2.py`, `tests/test_eqm_benchmark.py` (`2/2` passing), job `42127517`, `docs/LEDGER.md` `S0-004`, `docs/CONCEPTUAL_NOTES.md`.
+- **Revisit When:** After Stage 2f (`42142401` `EqM-MRePR` & `42142402` `EqM-CLIP` at Base 25k `d=512` `w_eqm=0.25`) completes (~4.6h for `EqM-CLIP`, ~15.5h for `EqM-MRePR`) and runs through our real Flickr30K/COCO CLIP-limitations suite (`scripts/eval_real_clip_limits.py`).
+- **Evidence:** `src/models/eqm_energy.py`, `src/data/synthetic_clip_limits.py`, `scripts/bench_clip_limits_2x2.py`, `scripts/eval_real_clip_limits.py`, `tests/test_eqm_benchmark.py` (`2/2`), `tests/test_stage1_pipeline.py` (`12/12`), jobs `42127517`, `42132538` (3-seed Verified + `d=8`), `42133378` (real Flickr/COCO baseline), `42141869` (Base `d=512` smoke), `docs/LEDGER.md` `S0-004`, `S2-006`, `docs/CONCEPTUAL_NOTES.md`.
 
 
 

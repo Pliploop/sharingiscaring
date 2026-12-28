@@ -21,6 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from src.models.eqm_energy import EqMEnergyHead
 from src.networks.audio.gen_vit import FlowHead
 from src.networks.rope_vit import RoPEViT
 from src.utils.masking import gather_tokens, keep_mask, masked_mean_pool, sample_repr_masks
@@ -730,6 +731,9 @@ class MRePRConfig:
     w_vocab_pmi: float = 0.0  # orthogonal KL-weighted in-batch content VocabPMI loss (combinable with any K!)
     w_inc_i2t: float = 0.0  # RePR bootstrapped incremental cross-modal <R_I(A_I), R_T(t_<=k) - R_T(t_<k)>
     w_infonce: float = 0.0  # optional InfoNCE contrastive loss (for matched CoCa + EMA-LeT control)
+    use_eqm_energy: bool = False  # replace rank-d cosine dot product with explicit EqM-E neural energy E_theta(z_x, z_q)
+    eqm_hidden_dim: int = 512
+    w_eqm: float = 0.0  # Equilibrium Matching gradient-shaping loss weight on E_theta
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
@@ -780,6 +784,19 @@ class MultimodalRePR(nn.Module):
         self.log_t2i_scale = nn.Parameter(torch.zeros(()))
         # Learnable scale for optional cosine-normalized cross-modal similarity
         self.log_repr_scale = nn.Parameter(torch.tensor(math.log(5.0)))
+        # Optional Explicit Equilibrium Matching Neural Energy Field E_theta(z_x, z_q) (RDR-012)
+        self.energy_head: EqMEnergyHead | None = (
+            EqMEnergyHead(
+                repr_dim=cfg.repr_dim,
+                hidden_dim=cfg.eqm_hidden_dim,
+                num_blocks=3,
+                eqm_cutoff=0.6,
+                eqm_grad_scale=1.0,
+                init_score_scale=5.0,
+            )
+            if cfg.use_eqm_energy
+            else None
+        )
 
         # Generative teachers
         self.text_gen = DiscreteTextGenerator(
@@ -1494,8 +1511,12 @@ class MultimodalRePR(nn.Module):
         if run_infonce:
             zm_n = F.normalize(r_i, dim=-1)
             zt_n = F.normalize(r_t, dim=-1)
-            sc_nce = self.log_repr_scale.exp().clamp(0.5, 100.0)
-            logits_nce = sc_nce * (zm_n.float() @ zt_n.float().T)
+            if self.energy_head is not None:
+                with torch.autocast(device_type=patches.device.type, enabled=False):
+                    logits_nce = self.energy_head.score_matrix(zm_n.float(), zt_n.float())
+            else:
+                sc_nce = self.log_repr_scale.exp().clamp(0.5, 100.0)
+                logits_nce = sc_nce * (zm_n.float() @ zt_n.float().T)
             labels_nce = torch.arange(B, device=device)
             loss_infonce = 0.5 * (
                 F.cross_entropy(logits_nce, labels_nce) + F.cross_entropy(logits_nce.T, labels_nce)
@@ -1600,7 +1621,15 @@ class MultimodalRePR(nn.Module):
                 blocks = row_perm.reshape(B // G, G)
                 r_i_ord = r_i_sc[row_perm]
                 pair_idx = blocks.repeat_interleave(G, dim=0)
-                pred_cm = torch.einsum("bd,bcd->bc", r_i_ord, r_t_sc[pair_idx])
+                if self.energy_head is not None:
+                    with torch.autocast(device_type=patches.device.type, enabled=False):
+                        zm_ord_n = F.normalize(r_i[row_perm].float(), dim=-1)
+                        zt_all_n = F.normalize(r_t.float(), dim=-1)
+                        zm_rep = zm_ord_n[:, None, :].expand(B, G, -1).reshape(B * G, -1)
+                        zt_rep = zt_all_n[pair_idx].reshape(B * G, -1)
+                        pred_cm = self.energy_head.score_pairs(zm_rep, zt_rep).reshape(B, G)
+                else:
+                    pred_cm = torch.einsum("bd,bcd->bc", r_i_ord, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()[row_perm]
                 media_valid_ord = media_valid_cm[row_perm]
                 if need_mar:
@@ -1610,7 +1639,14 @@ class MultimodalRePR(nn.Module):
                     target_p_ord = target_p[row_perm]
             else:
                 r_i_ord = r_i_sc
-                pred_cm = torch.einsum("bd,bcd->bc", r_i_sc, r_t_sc[pair_idx])
+                if self.energy_head is not None:
+                    with torch.autocast(device_type=patches.device.type, enabled=False):
+                        C_p = pair_idx.size(1)
+                        zm_n = F.normalize(r_i.float(), dim=-1)[:, None, :].expand(B, C_p, -1).reshape(B * C_p, -1)
+                        zt_n = F.normalize(r_t.float(), dim=-1)[pair_idx].reshape(B * C_p, -1)
+                        pred_cm = self.energy_head.score_pairs(zm_n, zt_n).reshape(B, C_p)
+                else:
+                    pred_cm = torch.einsum("bd,bcd->bc", r_i_sc, r_t_sc[pair_idx])
                 media_toks_ord = media_toks_cm.detach()
                 media_valid_ord = media_valid_cm
                 if need_mar:
@@ -1638,7 +1674,11 @@ class MultimodalRePR(nn.Module):
                 )
                 pmi_i2t_ref = pmi_i2t
                 loss_i2t = self._cm_repr_loss(pred_cm, pmi_i2t, block_g)
-                losses["repr_scale"] = self.log_repr_scale.exp().detach()
+                losses["repr_scale"] = (
+                    self.energy_head.log_score_scale.exp().detach()
+                    if self.energy_head is not None
+                    else self.log_repr_scale.exp().detach()
+                )
                 if block_g >= 2:
                     diag = torch.diagonal(pmi_i2t.reshape(B // block_g, block_g, block_g), dim1=1, dim2=2)
                     losses["pmi_i2t_pos"] = diag.mean().detach()
@@ -1900,6 +1940,11 @@ class MultimodalRePR(nn.Module):
             losses["pmi_i2i_mean"] = pmi_i2i.mean().detach()
         losses["repr_i2i"] = loss_i2i
 
+        loss_eqm = patches.new_zeros(())
+        if self.energy_head is not None and cfg.w_eqm > 0:
+            loss_eqm = self.energy_head.eqm_loss(r_i, r_t, n_draws=2, detach_target=True, detach_cond=False)
+        losses["eqm"] = loss_eqm
+
         total = (
             cfg.w_gen_text * loss_gen_text
             + cfg.w_gen_media * loss_gen_media
@@ -1911,6 +1956,7 @@ class MultimodalRePR(nn.Module):
                 cfg.w_i2t * loss_i2t
                 + cfg.w_t2i * loss_t2i
                 + cfg.w_i2i * loss_i2i
+                + cfg.w_eqm * loss_eqm
                 + (cfg.w_vocab_pmi * loss_vocab_pmi if cfg.repr_loss_type != "vocab_pmi" else 0.0)
                 + cfg.w_inc_i2t * loss_inc_i2t
             )

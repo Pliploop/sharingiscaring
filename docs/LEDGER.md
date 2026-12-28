@@ -332,6 +332,18 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
       - `EqM-MRePR (w=1.0)`: SpecR1 `0.750` (R@5 `1.000`, Stg2 `0.988`; `w_eqm=1.0` heavy at `d=8`), SwapF **`0.980`**, OR_FullP **`0.991`** / Part `0.853` (`100%` Both@10), MM_Part **`1.000` Prec / `0.938` Cov**, NOT **`1.000`**, BB_RankMe **`36.80`**.
   - **Real Flickr30K & COCO CLIP-Limitations Baseline (`42133378`, COMPLETED `10m04s`, `0:0`, `scripts/eval_real_clip_limits.py`):** Evaluated 6 completed Base 25k checkpoints. Pure-PMI Stage 2 (`S2e Arm1`) already beat Base CLIP on real Flickr30K `"A NOT B"` (`0.3425` vs `0.2575` P@5; **`3×` fewer violations `0.0175` vs `0.0525`**), and `Online EMA+LeT` boosted backbone `RankMe` `+21–23%` (`219–245` vs `181–199`) while tying CLIP on 32-concept COCO linear probing (`0.7405` vs `0.7412`). All existing cosine checkpoints collapsed on real `"A OR B"` (`0–1%` Both@10) and buried the 5th human caption past rank `1,395–3,495`, establishing the real-world target for `EqM-MRePR` on MONET.
 
+---
+
+### S2-006 — Stage 2f Explicit `EqM-E` Multi-Mode Energy Field Base 25k MONET Shootout (`d=512`, 2×2 Completion) `[RUNNING]`
+- **Decision:** `RDR-012` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2f-eqm-base`) | **Unit tests:** `12/12` passing (`tests/test_stage1_pipeline.py`)
+- **GPU Smoke (`42141869`, `COMPLETED 2m01s`, `0:0`, `sbg18` A100-40GB, `B=128`, `d=512`, `grad_checkpointing=True`):**
+  - `eqm_mrepr_ema_let85_rand32` (`Online EMA+LeT 85%` + `G=32` pure `SymKL` + `EqMEnergyHead(512)` + `w_eqm=0.25`, ZERO InfoNCE): **`16.62 GB`**, **`2115.6 ms/step`** (`~15.5h/25k`, `+0.8 ms` over cosine `S2e Arm1`!). Full COCO `5000×25000` `bf16` energy matrix: `19.02s`.
+  - `eqm_clip` (exact ViT-B `MatchedCLIP` + `EqMEnergyHead(512)` + `w_eqm=0.25`): **`6.04 GB`**, **`551.1 ms/step`** (`~4.6h/25k`).
+- **Active SLURM Jobs (`andrena`, 25k Base `d=512`, `eval_every=5000`, `repr_every=1`, `lr=3e-4`):**
+  - `42142401` (`sic_s2f_eqmm`, `sbg18`, W&B `5a5f3mhp`): `eqm_mrepr_ema_let85_rand32`
+  - `42142402` (`sic_s2f_eqmc`, `sbg23`, W&B `ckbku2x5`): `eqm_clip`
+
+
 
 
 
