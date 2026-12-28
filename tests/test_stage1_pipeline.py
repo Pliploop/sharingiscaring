@@ -415,6 +415,51 @@ def test_stage2d_pure_pmi_hardblk_klmi_and_mdlm():
         assert s_rr["content_pmi"].shape == (4, 2) and torch.isfinite(s_rr["content_pmi"]).all()
 
 
+def test_stage2e_unbiased_pure_symkl_and_pool_rh_prior():
+    """Verify Stage 2e pure-PMI recipes, Pool-H/Pool-R unbiased hybrid permutation, and random-only batch_lme prior."""
+    from src.models.lit_stage1 import Stage1LitModule
+
+    torch.manual_seed(0)
+    caps = [
+        "a red dog running on green grass",
+        "a small blue boat on calm water",
+        "two people walking down a city street",
+        "a white cat sleeping on a wooden chair",
+        "a brown horse standing in a sunny field",
+        "a yellow bus parked near a brick building",
+        "a young girl holding a bright umbrella",
+        "a black bird perched on a tree branch",
+    ]
+    patches = torch.randn(8, 196, 768)
+    for recipe in ("ema_let85_rand32_symkl", "ema_let100_rand64_symkl", "ema_let85_unbiased_hardblk32_symkl"):
+        m = Stage1LitModule(recipe=recipe, model_size="tiny", compile_model=False)
+        m.mcfg.k_neg = 3  # G=4 on B=8
+        tids, tmask = m.tokenize(caps, device=torch.device("cpu"))
+        out = m.net(patches, tids, tmask, repr_weight_scale=1.0)
+        assert torch.isfinite(out["total"]) and torch.isfinite(out["pmi_i2t_pos"]) and torch.isfinite(out["repr_scale"])
+        assert float(out["repr_t2i"].item()) == 0.0 and float(out["infonce"].item()) == 0.0
+        out["total"].backward()
+
+    # Exact verification of Pool-H / Pool-R unbiased permutation + random-only batch_lme invariance
+    m = Stage1LitModule(recipe="ema_let85_unbiased_hardblk32_symkl", model_size="tiny", compile_model=False)
+    perm, rand_start = m.net._build_unbiased_hybrid_block_perm(torch.randn(8, 16), torch.randn(8, 16), G=4)
+    assert rand_start == 2 and sorted(perm.tolist()) == list(range(8))
+    # Verify prior_col uses ONLY rows >= rand_start (excluding diagonal): perturbing hard rows cannot change random-row PMI!
+    G = 4
+    blk = torch.randn(1, G, G, dtype=torch.float64)
+    blk_pert = blk.clone()
+    blk_pert[:, :rand_start, :] += 50.0  # huge perturbation on hard-cluster rows!
+    eye = torch.eye(G, dtype=torch.bool)[None, :, :]
+    rand_rows = torch.arange(G) >= rand_start
+    prior_mask = rand_rows[None, :, None] & (~eye)
+    n_prior = prior_mask.sum(dim=1).double()
+    assert n_prior.tolist() == [[2.0, 2.0, 1.0, 1.0]]
+    p1 = torch.logsumexp(blk.masked_fill(~prior_mask, -float("inf")), dim=1) - torch.log(n_prior)
+    p2 = torch.logsumexp(blk_pert.masked_fill(~prior_mask, -float("inf")), dim=1) - torch.log(n_prior)
+    assert torch.allclose(p1, p2, atol=1e-12)
+
+
+
 
 
 

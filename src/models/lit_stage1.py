@@ -646,6 +646,90 @@ def make_stage1_recipe(
             w_t2i=0.0,
             w_i2i=0.0,
         )
+    # Stage 2e Pure-PMI Recipes (RDR-011, ZERO InfoNCE, ZERO stopword lists):
+    # Clean unconfounded follow-up to Stage 2d diagnosis (hybrid_nn poisoned batch_lme marginal prior):
+    # 1. Clean pure SymKL(T=0.35) + unbiased random G=32 on Online EMA+LeT 85%
+    # 2. Unbiased random G=64 (half batch) + 100% T->I generative loss + pure SymKL(T=0.35)
+    # 3. Fixed Pool-H/Pool-R unbiased-prior hybrid hard+random G=32 (post-warmup) + pure SymKL(T=0.35)
+    if recipe == "ema_let85_rand32_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="random",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "ema_let100_rand64_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=63,
+            block_mining="random",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
+    if recipe == "ema_let85_unbiased_hardblk32_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="hybrid_nn_unbiased",
+            block_mining_min_ramp=1.0,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+        )
     raise ValueError(f"Unknown Stage 1 recipe: {recipe}")
 
 

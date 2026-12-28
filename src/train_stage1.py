@@ -49,6 +49,9 @@ def main():
             "ema_let_ar_hardblk_symkl",
             "ema_let_ar_klmi_hardblk_symkl",
             "ema_let_mdlm3_hardblk_symkl",
+            "ema_let85_rand32_symkl",
+            "ema_let100_rand64_symkl",
+            "ema_let85_unbiased_hardblk32_symkl",
         ],
     )
     p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")

@@ -282,10 +282,25 @@ Maturity tags: `Unverified` | `Preliminary` | `Verified` | `Superseded` | `Falsi
   - `ema_let_ar_hardblk_symkl` (`G=32` hybrid hard+random, pure `SymKL(τ=0.25)`): **`16.58 GB`**, **`2080 ms/step`** (`~15.0h/25k`).
   - `ema_let_ar_klmi_hardblk_symkl` (`G=32` + exact per-position $D_{\mathrm{KL}}$ MI token weight): **`18.44 GB`**, **`2088 ms/step`** (`~15.1h/25k`).
   - `ema_let_mdlm3_hardblk_symkl` (`G=16` hybrid + 3-partition bidirectional masked text PMI): **`16.57 GB`**, **`2368 ms/step`** (`~17.0h/25k`).
+- **Active SLURM Jobs (`andrena`, 25k Base, `eval_every=5000`, `repr_every=1`, `lr=3e-4` — CANCELED @ steps `16.5k–19.0k` after step-15k diagnostic audit, superseded by `S2-004b` / `RDR-011`):**
+  - `41909569` (`sic_s2d_ar32`, `4i3abru6`, canceled @ ~19k): @15k MONET `0.1565` (RRc `0.1908`), Flickr `0.0649` (RRb `0.0889`), COCO `0.0355`, MH160 `0.4656/0.4854`, FL160 **`0.2042/0.1875`** (fast beat slow!), `G_T = 0.0536`, `RankMe = 27.6/23.6`, `repr_scale = 12.58`, `gap = 0.542`.
+  - `41909570` (`sic_s2d_klmi32`, `j4nwkfbh`, canceled @ ~18k): @15k MONET `0.1396` (RRc `0.1749`), Flickr `0.0532` (RRb `0.0779`), COCO `0.0309`, `pmi_neg = -11.0..-16.2` (matched-pair $D_{\mathrm{KL}}$ weights amplified negative-pair outliers).
+  - `41909571` (`sic_s2d_mdlm3`, `403keuxm`, canceled @ ~16.5k): @15k MONET `0.1113` (RRc `0.1242`), Flickr `0.0555`, COCO `0.0241`, `gen_text` stalled at `6.43` (vs `4.58` AR).
+  - **Root-cause diagnosis:** Packing 15 nearest neighbors into `batch_lme`'s leave-one-out `logsumexp` biased the marginal estimate $\log \hat{P}(T_j)$ upward, crushing `pmi_pos` from step 2.5k (`3.22 → 2.07` @15k) and dragging down `G_T` (`0.083 → 0.054`) and `RankMe` (`32.4 → 27.6`) across all 3 arms — even while pure `SymKL` + `w_t2i=0` succeeded in lifting `repr_scale` (`9.9 → 12.6`), shrinking modality gap (`0.87 → 0.54`), and closing the fast-to-slow lag.
+
+---
+
+### S2-004b — Stage 2e Pure Generative PMI Round (Unbiased `batch_lme` + Pure `SymKL` + `G=32 / G=64` + Pool-H/Pool-R Fix) `[RUNNING]`
+- **Decision:** `RDR-011` | **W&B:** `jul-guinot/Sharing-Is-Caring` (group `stage2e-pure-pmi-base`) | **Unit tests:** `11/11` passing (`tests/test_stage1_pipeline.py`)
+- **GPU Smoke (`41996229`, `COMPLETED 1m34s`, `0:0`, `sbg10` A100-40GB, `B=128`, `grad_checkpointing=True`):**
+  - `ema_let85_rand32_symkl` (`Online EMA+LeT 85%`, unbiased random `G=32`, pure `SymKL(τ=0.35)`, `w_t2i=0`): **`16.36 GB`**, **`2114.8 ms/step`** (`~15.3h/25k`).
+  - `ema_let100_rand64_symkl` (`Online EMA+LeT 100% T→I` gen-only, unbiased random `G=64` half-batch, pure `SymKL(τ=0.35)`): **`16.58 GB`**, **`2553.5 ms/step`** (`~18.3h/25k`).
+  - `ema_let85_unbiased_hardblk32_symkl` (`Online EMA+LeT 85%`, Pool-H / i.i.d. Pool-R `G=32` post-warmup with random-only `batch_lme` prior, pure `SymKL(τ=0.35)`): **`16.36 GB`**, **`2137.8 ms/step`** (`~15.4h/25k`).
 - **Active SLURM Jobs (`andrena`, 25k Base, `eval_every=5000`, `repr_every=1`, `lr=3e-4`):**
-  - `41909569` (`sic_s2d_ar32`, `sbg14`): `ema_let_ar_hardblk_symkl`
-  - `41909570` (`sic_s2d_klmi32`, `sbg9`): `ema_let_ar_klmi_hardblk_symkl`
-  - `41909571` (`sic_s2d_mdlm3`, `sbg9`): `ema_let_mdlm3_hardblk_symkl`
+  - `41996925` (`sic_s2e_r32`, `sbg10`, W&B `9atnsclk`): `ema_let85_rand32_symkl`
+  - `41996926` (`sic_s2e_r64`, `sbg9`, W&B `vpvkfih7`): `ema_let100_rand64_symkl`
+  - `41996927` (`sic_s2e_uh32`, `sbg9`, W&B `o052bn86`): `ema_let85_unbiased_hardblk32_symkl`
+
 
 
 

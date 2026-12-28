@@ -108,7 +108,7 @@
 
 
 ### RDR-010: Stage 2d — Pure Generative PMI "Beat CLIP" Base Round (Pure `SymKL`, `w_t2i=0`, Hybrid Hard+Random Blocks, Exact $D_{\mathrm{KL}}$ MI & 3-Partition MDLM; Zero InfoNCE, Zero Stopword Lists)
-- **Date / Status:** 2026-12-27 | `Active`
+- **Date / Status:** 2026-12-27 | `Superseded by RDR-011`
 - **Context:** Stage 2c (`S2-003`, 3/3 completed 25k) proved that our non-InfoNCE generative backbone (`Online EMA+LeT` + `100%`-masked `T→I` + AR `G_T`) is exceptionally strong (`CoCa + EMA-LeT` hit `0.2943` MONET / `0.1188` Flickr / `0.0740` COCO, crushing Base CLIP and beating Large CLIP on COCO), and our pure-PMI generator (`41750726`) already reached **`0.594` slow MH160** (`99%` of CoCa's `0.601`), **`0.1171` Flickr bidir rerank (`113.5%` CLIP)**, and **`36.3/29.1` RankMe**. However, fast retrieval lagged (`0.1873` MONET, `8.0`-pt lag `0.514` vs `0.594`) due to three verified, purely mathematical distillation bottlenecks: (1) `SymKL(τ=0.35)` vs `0.1*MSE(pred, PMI)` had conflicting global optima (`2.86*PMI` vs `1.0*PMI`), pinning `log_repr_scale.exp()` at **`9.9–10.1`** vs **`15.5–16.1`** for CLIP/CoCa; (2) distilling the noisier `0.75`-AUROC `T→I` head at `w_t2i=0.5` dragged down the `0.96+`-AUROC `I→T` fast head; (3) `K=15` random negatives become trivially easy compared to CLIP/CoCa's `127` negatives.
 - **Decision:** Keep the exact non-InfoNCE `Online EMA+LeT` + `100%`-masked `T→I` generative backbone (`w_gen_media=1.0`, `w_gen_text=1.0`), set `w_t2i=0.0, w_i2i=0.0` (clean `I→T`-led fast distillation + ~30% freed FLOPs + full bidirectional reranking at eval), switch to **pure `SymKL` (`kl_temp=0.25`, dropping the conflicting MSE anchor and `pmi_floor` heuristic!)**, and launch a clean 3-arm **Base 25k** pure-PMI suite (zero InfoNCE, zero stopword lists; W&B group `stage2d-pure-pmi-base`):
   1. **`ema_let_ar_hardblk_symkl`:** AR `G_T` + label-free **hybrid hard+random `32×32` blocks** (`1` seed + `15` nearest neighbors in `S_fast` + `16` random global items; `K=31` negatives, `15.0h/25k`).
@@ -118,6 +118,23 @@
 - **Rejected Alternatives:** Pivoting to InfoNCE/CoCa (violates core generative PMI research goal); pre-filtering stopwords with an English regex list (heuristic); keeping `w_t2i=0.5` (proven to cause `6–8 pt` fast lag in `41750726`).
 - **Revisit When:** After all 3 Stage 2d Base 25k runs complete (~15h), lock the winning pure-PMI recipe and launch the `B=1024` WSD scaling study (`S2-005`).
 - **Evidence:** `src/models/mrepr.py` (`_build_hybrid_block_perm`, `pmi_kl_mi_weight`, `mdlm_partition_log_probs`), `tests/test_stage1_pipeline.py` (10/10 passing), `docs/LEDGER.md` `S2-003`, `S2-004`.
+
+
+### RDR-011: Stage 2e — Fixing `batch_lme` Marginal Bias & Scaling Unbiased Pure-`SymKL` Blocks (`G=32`, `G=64`, Pool-H/Pool-R Hybrid)
+- **Date / Status:** 2026-12-28 | `Active`
+- **Context:** Step-15k audit of Stage 2d (`41909569–41909571`, canceled @ `16.5k–19.0k`) revealed all three arms trailed our reigning pure-PMI champion `Online EMA+LeT 85%` (`41600058`: `0.1676` MONET / `0.0744` Flickr / `0.0428` COCO @15k), with Arm 1 at `0.1565`, Arm 2 (`D_KL` MI) at `0.1396`, and Arm 3 (3-part MDLM) at `0.1113`. Crucially, diagnostic inspection separated a **positive signal** from **three specific failure modes**:
+  1. **Positive signal (Pure `SymKL` + `w_t2i=0` worked):** `repr_scale` climbed from `9.93` → `12.58`, modality gap dropped from `0.87` → `0.54` (near CLIP's `0.48`), and Arm 1's fast head closed the lag to its own generator (`0.2042 > 0.1875` on FL160, `2.0`-pt gap on MH160).
+  2. **Shared math bug (`hybrid_nn` poisoned `batch_lme`):** Leave-one-out `logsumexp` estimates the marginal $\log P(T_j)$ only if off-diagonal images are i.i.d. draws from $P(I)$. Packing 15 nearest neighbors into each block inflated the marginal estimate, crushing `pmi_pos` from step 2.5k (`3.22 → 2.07` @15k) and degrading the shared encoder (`G_T` `0.083 → 0.054`, `RankMe` `32.4 → 27.6`) when combined with sharp `kl_temp=0.25`.
+  3. **Arm-specific negatives:** Matched-pair $D_{\mathrm{KL}}$ token weighting (Arm 2) amplified mismatched negative log-probs (`pmi_neg = -11..-16` vs `-3.5`), while 3-partition MDLM from scratch on web alt-text (Arm 3) stalled at `gen_text = 6.43` (vs `4.58` AR).
+- **Decision:** Cancel all 3 Stage 2d jobs and launch a clean, unconfounded 3-arm **Base 25k** Stage 2e round (zero InfoNCE, zero stopword lists; W&B group `stage2e-pure-pmi-base`, all using pure `SymKL(kl_temp=0.35)` + `w_t2i=0, w_i2i=0`):
+  1. **`ema_let85_rand32_symkl` (`41996925`):** Exact `Online EMA+LeT 85%` generative backbone + unbiased random `G=32` (`K=31`) blocks (`16.4 GB`, `~15.3h`).
+  2. **`ema_let100_rand64_symkl` (`41996926`):** `Online EMA+LeT + 100% T→I` gen-only backbone (retaining `0.915` AUROC bidirectional rerank) + unbiased random **`G=64` (`K=63`, half-batch!)** blocks (`16.6 GB`, `~18.3h`).
+  3. **`ema_let85_unbiased_hardblk32_symkl` (`41996927`):** Exact `Online EMA+LeT 85%` + **Pool-H / Pool-R unbiased hybrid `G=32` blocks** (activated post-warmup, `step >= 2500`): splits batch uniformly into Pool R (i.i.d. random) and Pool H (hard clusters), and computes `batch_lme` **strictly over Pool R** so $\log \hat{P}(T_j)$ is mathematically unbiased (`16.4 GB`, `~15.4h`).
+- **Rationale:** Cleanly isolates (a) pure `SymKL` + unbiased `G=32`, (b) contrast-set scaling to `G=64` (`4×` larger than `41600058`), and (c) mathematically fixed unbiased hard-neighbor blocks — directly testing whether pure generative PMI closes/beats Base CLIP without heuristics or InfoNCE.
+- **Rejected Alternatives:** Continuing `D_KL` matched-pair token weights (negative outlier explosion) or scratch MDLM text decoder (`gen_text` too weak); letting biased Stage 2d jobs burn remaining GPU hours.
+- **Revisit When:** At step 10k–15k (~6–9h) and full 25k completion (~15–18h) of Stage 2e.
+- **Evidence:** `src/models/mrepr.py` (`_build_unbiased_hybrid_block_perm`, random-only `batch_lme`), `tests/test_stage1_pipeline.py` (11/11 passing), GPU smoke `41996229`, `docs/LEDGER.md` `S2-004`, `S2-004b`.
+
 
 
 

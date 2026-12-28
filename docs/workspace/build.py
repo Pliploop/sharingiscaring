@@ -152,7 +152,7 @@ def _render_md_blocks(md: str) -> str:
 
 
 def _build_kanban_data() -> list[dict]:
-    """Structured sleek Kanban columns synced with docs/TASKS.md + live Stage 2d running jobs."""
+    """Structured sleek Kanban columns synced with docs/TASKS.md + live Stage 2e running jobs."""
     return [
         {
             "id": "backlog",
@@ -166,7 +166,7 @@ def _build_kanban_data() -> list[dict]:
                     "tag": "Next · Scaling",
                     "tag_cls": "p1",
                     "title": "Two-Axis Scaling Laws (B=1024 4-GPU DDP · Model Size × WSD Data)",
-                    "purpose": "Queued after Stage 2d locks the pure-PMI recipe: run across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 32M pairs vs matched CLIP & CoCa (~720 A100-hrs / ~350 H200-hrs).",
+                    "purpose": "Queued after Stage 2e locks the pure-PMI recipe: run across Tiny / Small / Base / Large and WSD 1M → 3.2M → 10M → 32M pairs vs matched CLIP & CoCa (~720 A100-hrs / ~350 H200-hrs).",
                     "chips": ["B=1024 DDP", "1M → 32M WSD"],
                     "prov": "docs/TASKS.md · Phase 2",
                 },
@@ -182,7 +182,7 @@ def _build_kanban_data() -> list[dict]:
                 },
                 {
                     "id": "S1-005",
-                    "stage": "stage2d",
+                    "stage": "stage2e",
                     "tag": "Evaluation",
                     "tag_cls": "neu",
                     "title": "Fluency-Matched Compositional Eval & Linear Probing",
@@ -205,39 +205,39 @@ def _build_kanban_data() -> list[dict]:
         {
             "id": "running",
             "title": "Running",
-            "subtitle": "3 pure-PMI Stage 2d Base 25k jobs on andrena (zero InfoNCE)",
+            "subtitle": "3 unbiased pure-PMI Stage 2e Base 25k jobs on andrena (zero InfoNCE)",
             "accent": C_REP,
             "live": True,
             "cards": [
                 {
-                    "id": "S2-004a",
-                    "stage": "stage2d",
+                    "id": "S2-004b-1",
+                    "stage": "stage2e",
                     "tag": "Pure PMI · Running",
                     "tag_cls": "ok",
-                    "title": "Online EMA+LeT + AR + Hybrid Hard Blocks (G=32) + Pure SymKL",
-                    "purpose": "Fixes the SymKL-vs-MSE scale bug (pure SymKL τ=0.25), keeps 100% T→I as pure gen loss (w_t2i=0), and doubles negatives to K=31 via label-free 15-hard + 16-random blocks.",
-                    "chips": ["16.6 GB", "K=31 hybrid", "~15.0h"],
-                    "prov": "41909569 · andrena/sbg14 · RDR-010",
+                    "title": "Online EMA+LeT 85% + Unbiased Random G=32 + Pure SymKL (τ=0.35)",
+                    "purpose": "Cleanly isolates pure SymKL (removing MSE scale cap) + w_t2i=0 + 2× larger unbiased random blocks (K=31) on our reigning Online EMA+LeT 85% backbone.",
+                    "chips": ["16.4 GB", "G=32 rand", "~15.3h"],
+                    "prov": "41996925 · andrena/sbg10 · RDR-011",
                 },
                 {
-                    "id": "S2-004b",
-                    "stage": "stage2d",
+                    "id": "S2-004b-2",
+                    "stage": "stage2e",
                     "tag": "Pure PMI · Running",
                     "tag_cls": "run",
-                    "title": "AR + Exact Per-Position D_KL MI Weighting (G=32, Zero Stopword List)",
-                    "purpose": "Same sleek backbone + exact conditional mutual information D_KL(P(.|t_<k,I) || P(.|t_<k)) token weighting inside sequence-level batch_lme (+8 ms/step).",
-                    "chips": ["18.4 GB", "Exact D_KL MI", "~15.1h"],
-                    "prov": "41909570 · andrena/sbg9 · RDR-010",
+                    "title": "Online EMA+LeT 100% Gen-Only + Unbiased Random G=64 + Pure SymKL",
+                    "purpose": "Scales unbiased PMI blocks to half-batch G=64 (K=63, 4× larger than 41600058) while keeping 100% T→I strictly as generative loss & bidirectional reranker.",
+                    "chips": ["16.6 GB", "G=64 rand", "~18.3h"],
+                    "prov": "41996926 · andrena/sbg9 · RDR-011",
                 },
                 {
-                    "id": "S2-004c",
-                    "stage": "stage2d",
+                    "id": "S2-004b-3",
+                    "stage": "stage2e",
                     "tag": "Pure PMI · Running",
                     "tag_cls": "run",
-                    "title": "3-Partition Bidirectional Masked Text PMI (MDLM, G=16 Hybrid)",
-                    "purpose": "Replaces left-to-right AR with bidirectional masked text diffusion (each token scored once given 67% surrounding context) so stopwords cancel automatically by Bayes' rule.",
-                    "chips": ["16.6 GB", "3-part MDLM", "~17.0h"],
-                    "prov": "41909571 · andrena/sbg9 · RDR-010",
+                    "title": "Online EMA+LeT 85% + Fixed Pool-H/Pool-R Unbiased HardBlk32 + Pure SymKL",
+                    "purpose": "Fixes Stage 2d's marginal bias: splits batch into Pool H (hard clusters) + exact i.i.d. Pool R (random) post-warmup, computing batch_lme prior strictly over Pool R.",
+                    "chips": ["16.4 GB", "Pool-H/R fix", "~15.4h"],
+                    "prov": "41996927 · andrena/sbg9 · RDR-011",
                 },
             ],
         },
@@ -247,6 +247,16 @@ def _build_kanban_data() -> list[dict]:
             "subtitle": "Completed execution awaiting researcher sign-off",
             "accent": C_RR,
             "cards": [
+                {
+                    "id": "S2-004",
+                    "stage": "stage2d",
+                    "tag": "Diagnosed · Canceled",
+                    "tag_cls": "pre",
+                    "title": "Stage 2d Pure-PMI Diagnostic Round (3/3 Canceled @16.5–19k)",
+                    "purpose": "Caught exact math bug: naive hybrid_nn packed 15 lookalikes into batch_lme, inflating marginal log P(T_j) and crushing pmi_pos (3.22→2.07), G_T (0.083→0.054), and RankMe (32.4→27.6); matched-pair D_KL MI blew up pmi_neg (−12.6); scratch MDLM3 stalled at gen_text 6.43. Preserved win: pure SymKL+w_t2i=0 lifted scale (9.9→12.6), cut gap (0.87→0.54), and closed fast lag (FL160 fast 0.204 > 0.188 slow).",
+                    "chips": ["Bug caught", "Scale 12.6", "Gap 0.54"],
+                    "prov": "41909569–71 · RDR-010 → RDR-011",
+                },
                 {
                     "id": "S2-003",
                     "stage": "stage2c",
@@ -1079,6 +1089,14 @@ def build():
                 "<b>Lesson:</b> Shared-encoder Online EMA+LeT (or Online JEM) + discrete AR text is vastly stronger, cleaner, and faster.",
             ],
         ),
+        (
+            "Stage 2d: Naive Hard-NN Blocks in batch_lme, Matched-Pair D_KL Weights & Scratch MDLM3",
+            [
+                "<b>Tried:</b> Packing 15 nearest neighbors into <code>batch_lme</code> G=32 blocks (41909569), matched-pair D_KL token weights (41909570), and 3-partition scratch MDLM text decoder (41909571), canceled @16.5–19k.",
+                "<b>Failed:</b> Nearest neighbors inflated leave-one-out <code>logsumexp</code> marginal log P(T_j), crushing <code>pmi_pos</code> (3.22→2.07), <code>G_T</code> (0.083→0.054), and <code>RankMe</code> (32.4→27.6); matched-pair D_KL exploded <code>pmi_neg</code> (−12.6); scratch MDLM3 stalled at <code>gen_text</code> 6.43 (MONET 0.1113).",
+                "<b>Lesson:</b> Pure <code>SymKL</code> + <code>w_t2i=0</code> DID lift scale (9.9→12.6) and close fast lag (FL160 fast 0.204 > 0.188 slow); Stage 2e keeps that win with unbiased random G=32 / G=64 and exact Pool-H / i.i.d. Pool-R random-only <code>batch_lme</code>.",
+            ],
+        ),
     ]
     de_html = "".join(
         f'<div class="de-card"><h4>{_esc(title)}</h4><ul>{"".join(f"<li>{b}</li>" for b in bullets)}</ul></div>'
@@ -1122,11 +1140,11 @@ def build():
       </div>
 
       <details class="dead-ends" open>
-        <summary>What Didn’t Work &amp; Why — 9 Falsified Hypotheses, Bugs &amp; Ruled-Out Variants</summary>
+        <summary>What Didn’t Work &amp; Why — 10 Falsified Hypotheses, Bugs &amp; Ruled-Out Variants</summary>
         <div class="de-grid">{de_html}</div>
       </details>
 
-      <h2 class="sec">2. Research Decision Records (RDR-010 → RDR-001)</h2>
+      <h2 class="sec">2. Research Decision Records (RDR-011 → RDR-001)</h2>
       <div class="rdr-list">{"".join(rdr_cards)}</div>
     </section>
     """
@@ -1285,7 +1303,8 @@ def build():
     <div class="kb-bar">
       <div class="kb-filters" role="group" aria-label="Filter cards by stage">
         <button type="button" class="kb-fbtn active" data-stage="all">All</button>
-        <button type="button" class="kb-fbtn" data-stage="stage2d">Active / Stage 2d</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2e">Active / Stage 2e</button>
+        <button type="button" class="kb-fbtn" data-stage="stage2d">Stage 2d</button>
         <button type="button" class="kb-fbtn" data-stage="stage2c">Stage 2c</button>
         <button type="button" class="kb-fbtn" data-stage="stage2b">Stage 2b</button>
         <button type="button" class="kb-fbtn" data-stage="stage2">Stage 2 Iter-2</button>

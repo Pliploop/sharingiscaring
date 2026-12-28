@@ -696,7 +696,8 @@ class MRePRConfig:
     pmi_mi_token_weight: bool = False  # legacy in-batch visual std token weighting
     pmi_kl_mi_weight: bool = False  # exact per-position conditional MI D_KL(P(.|t_<k,I) || P(.|t_<k)) token weight
     pmi_mi_weight_floor: float = 0.15
-    block_mining: str = "random"  # "random" or "hybrid_nn" (label-free hard + random GxG blocks from fast S)
+    block_mining: str = "random"  # "random", "hybrid_nn" (legacy biased), or "hybrid_nn_unbiased" (Pool H + i.i.d. Pool R prior)
+    block_mining_min_ramp: float = 0.0  # activate hard block mining only once repr_weight_scale >= this (e.g. 1.0 post-warmup)
     mdlm_partition_pmi: bool = False  # complementary M-partition bidirectional masked PMI (auto stopword cancel)
     online_ema_mode: str = "none"  # "none", "let" (online EMA + LeT), or "jem" (online EMA + JEM categorical)
     w_pixel_recon: float = 0.0  # lightweight masked pixel reconstruction anchor for online EMA + LeT
@@ -1096,6 +1097,56 @@ class MultimodalRePR(nn.Module):
         return torch.tensor([idx for b in blocks for idx in b], dtype=torch.long, device=device)
 
     @torch.no_grad()
+    def _build_unbiased_hybrid_block_perm(self, r_i: torch.Tensor, r_t: torch.Tensor, G: int) -> tuple[torch.Tensor, int]:
+        """Exact Pool-H / Pool-R unbiased hybrid partition of 0..B-1 into B/G disjoint blocks of size G.
+
+        Splits the batch uniformly at random into two disjoint halves BEFORE any neighbor selection:
+          - Pool R (B//2 items): pure i.i.d. uniform random items split into B/G groups of G//2.
+          - Pool H (B//2 items): partitioned into B/G hard-neighbor clusters of G//2 (1 seed + G//2 - 1 NNs in Pool H).
+        Block b = H_b + R_b. Computing batch_lme strictly over R_b (rows >= rand_start, excluding diagonal)
+        guarantees an exact unbiased marginal estimate log P(T_j) while still contrasting against hard neighbors!
+        """
+        B = r_i.size(0)
+        device = r_i.device
+        n_blk = B // G
+        n_hard = G // 2
+        n_rand = G - n_hard
+        if n_hard < 2 or n_rand < 2:
+            return torch.randperm(B, device=device), 0
+
+        perm_all = torch.randperm(B, device=device)
+        pool_h = perm_all[: n_blk * n_hard]
+        pool_r = perm_all[n_blk * n_hard :]  # strictly i.i.d. uniform random half!
+
+        zi = F.normalize(r_i.detach().float()[pool_h], dim=-1)
+        zt = F.normalize(r_t.detach().float()[pool_h], dim=-1)
+        S = 0.5 * (zi @ zt.T + zt @ zi.T)
+        S.fill_diagonal_(-1e9)
+
+        H = pool_h.numel()
+        avail = torch.ones(H, dtype=torch.bool, device=device)
+        seed_order = torch.randperm(H, device=device).tolist()
+        seed_ptr = 0
+        blocks: list[list[int]] = []
+        pool_h_list = pool_h.tolist()
+        pool_r_blocks = pool_r.reshape(n_blk, n_rand).tolist()
+        for b in range(n_blk):
+            while not avail[seed_order[seed_ptr]]:
+                seed_ptr += 1
+            s_local = seed_order[seed_ptr]
+            avail[s_local] = False
+            h_blk = [pool_h_list[s_local]]
+            k_nn = n_hard - 1
+            if k_nn > 0:
+                rem_local = avail.nonzero(as_tuple=False).squeeze(1)
+                top_pos = S[s_local, rem_local].topk(min(k_nn, rem_local.numel())).indices
+                chosen = rem_local[top_pos]
+                avail[chosen] = False
+                h_blk.extend(pool_h_list[int(c)] for c in chosen.tolist())
+            blocks.append(h_blk + pool_r_blocks[b])
+        return torch.tensor([idx for b in blocks for idx in b], dtype=torch.long, device=device), n_hard
+
+    @torch.no_grad()
     def _estimate_i2t_pmi_pairs(
         self,
         media_mem: torch.Tensor,
@@ -1107,6 +1158,7 @@ class MultimodalRePR(nn.Module):
         text_targets: torch.Tensor | None = None,
         media_mem_matched: torch.Tensor | None = None,
         media_valid_matched: torch.Tensor | None = None,
+        batch_lme_rand_start: int = 0,
     ) -> torch.Tensor:
         """Estimate I->T PMI for each item i against candidate texts pair_text_idx[i] (shape (B, C))."""
         B, C = pair_text_idx.shape
@@ -1187,8 +1239,14 @@ class MultimodalRePR(nn.Module):
                     G = block_g
                     blk = lp_cond.double().reshape(B // G, G, G)
                     eye = torch.eye(G, dtype=torch.bool, device=device)[None, :, :]
-                    masked_blk = blk.masked_fill(eye, -float("inf"))
-                    prior_col = torch.logsumexp(masked_blk, dim=1) - math.log(G - 1)
+                    if batch_lme_rand_start > 0:
+                        rand_rows = torch.arange(G, device=device) >= batch_lme_rand_start
+                        prior_mask = rand_rows[None, :, None] & (~eye)
+                        n_prior = prior_mask.sum(dim=1).double().clamp_min(1.0)
+                        prior_col = torch.logsumexp(blk.masked_fill(~prior_mask, -float("inf")), dim=1) - torch.log(n_prior)
+                    else:
+                        masked_blk = blk.masked_fill(eye, -float("inf"))
+                        prior_col = torch.logsumexp(masked_blk, dim=1) - math.log(G - 1)
                     raw_pmi = (blk - prior_col[:, None, :]).reshape(B, C).to(lp_cond.dtype)
                 else:
                     if use_let:
@@ -1529,9 +1587,13 @@ class MultimodalRePR(nn.Module):
             pair_idx, block_g = self._build_pair_indices(B, device)
             row_perm = None
             dec_b0_ord = None
+            batch_lme_rand_start = 0
             if block_g >= 2:
                 G = block_g
-                if cfg.block_mining == "hybrid_nn":
+                use_hard = repr_weight_scale >= cfg.block_mining_min_ramp
+                if cfg.block_mining == "hybrid_nn_unbiased" and use_hard:
+                    row_perm, batch_lme_rand_start = self._build_unbiased_hybrid_block_perm(r_i, r_t, G)
+                elif cfg.block_mining == "hybrid_nn" and use_hard:
                     row_perm = self._build_hybrid_block_perm(r_i, r_t, G)
                 else:
                     row_perm = torch.randperm(B, device=device)
@@ -1572,9 +1634,11 @@ class MultimodalRePR(nn.Module):
                     text_targets=text_targets,
                     media_mem_matched=media_toks_cm.detach(),
                     media_valid_matched=media_valid_cm,
+                    batch_lme_rand_start=batch_lme_rand_start,
                 )
                 pmi_i2t_ref = pmi_i2t
                 loss_i2t = self._cm_repr_loss(pred_cm, pmi_i2t, block_g)
+                losses["repr_scale"] = self.log_repr_scale.exp().detach()
                 if block_g >= 2:
                     diag = torch.diagonal(pmi_i2t.reshape(B // block_g, block_g, block_g), dim1=1, dim2=2)
                     losses["pmi_i2t_pos"] = diag.mean().detach()
