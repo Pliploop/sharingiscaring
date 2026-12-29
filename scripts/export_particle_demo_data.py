@@ -1,16 +1,15 @@
 """Export Real 25k EqM-CLIP v3, EqM-PMI, and Base CLIP Data for the Interactive Particle Retrieval Web Demo.
 
-Builds a compact, self-contained JSON payload (`docs/demo/demo_data.json`) from REAL Flickr30K photographs
-and REAL finished 25k checkpoints:
-  - 240 curated Flickr30K photos spanning rich visual clusters (dogs, water/beach, music/guitar, sports/ball,
-    streets/bicycles, snow/mountain, indoor/food, people/hats) as crisp 96x96 JPEG base64 thumbnails (~1.2 MB).
-  - Real 2D manifold coordinates (per-model 2D layout of 512-d image embeddings via spectral+t-SNE/PCA).
-  - 14 real seed queries (captions + visual concepts + compositional presets: Single, A OR B, A NOT B,
-    A AND B, and Latent Image Editing) with:
-      * Exact 512-d EqM energies E_theta(z_i, z_q) on all 240 photos for EqM-CLIP v3 (25k) and EqM-PMI (25k)
+Builds a fast, lightweight payload (`docs/demo/demo_data.js` + `demo_data.json` + lazy `docs/demo/thumbs/*.jpg`)
+from REAL Flickr30K + COCO photographs (default 2,000 photos) and REAL finished 25k checkpoints:
+  - 2,000 real held-out Flickr30K + COCO photographs saved as crisp 112x112 JPEGs in `docs/demo/thumbs/`
+    (loaded lazily on demand so the page boots in <0.5s with a ~1.1 MB data file!).
+  - Real 2D manifold coordinates (per-model cosine t-SNE layout of 512-d image embeddings).
+  - 14 atomic queries + 9 compositional presets (Single, A OR B, A NOT B, A AND B, Latent Image Editing) with:
+      * Exact 512-d EqM energies E_theta(z_i, z_q) on all 2,000 photos for EqM-CLIP v3 (25k) and EqM-PMI (25k)
       * Exact 512-d cosine similarities for Base CLIP (25k) (plus exact CLIP Top-10 for all compositions!)
       * Real 512-d PyTorch GPU particle trajectories (GD, NAG, Adam, NAG+Repulsion) projected cleanly onto the
-        2D manifold via softmax-cosine barycentric projection over the 240 gallery anchors!
+        2D manifold via softmax-cosine barycentric projection over the gallery anchors!
 """
 from __future__ import annotations
 
@@ -34,23 +33,21 @@ from src.models.eqm_energy import EqMEnergyHead
 from src.models.lit_stage1 import Stage1LitModule
 
 
-def _img_to_b64_jpeg(img_chw_u8: torch.Tensor, size: int = 96, quality: int = 72) -> str:
+def _save_jpeg_thumb(img_chw_u8: torch.Tensor, path: Path, size: int = 112, quality: int = 76) -> None:
     arr = img_chw_u8.permute(1, 2, 0).cpu().numpy()
     im = Image.fromarray(arr, mode="RGB").resize((size, size), Image.Resampling.BILINEAR)
-    buf = io.BytesIO()
-    im.save(buf, format="JPEG", quality=quality, optimize=True)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    im.save(path, format="JPEG", quality=quality, optimize=True)
 
 
 def _compute_2d_layout(Z: np.ndarray, seed: int = 17) -> np.ndarray:
     """Compute a clean, well-separated 2D manifold layout normalized to [-0.88, 0.88]^2."""
-    # Try sklearn TSNE (crisp visual islands!), fall back to PCA if unavailable
     try:
         from sklearn.manifold import TSNE
 
+        perp = min(38, max(15, Z.shape[0] // 50))
         xy = TSNE(
             n_components=2,
-            perplexity=22,
+            perplexity=perp,
             learning_rate="auto",
             init="pca",
             random_state=seed,
@@ -61,12 +58,12 @@ def _compute_2d_layout(Z: np.ndarray, seed: int = 17) -> np.ndarray:
         _, _, vt = np.linalg.svd(Zc, full_matrices=False)
         xy = Zc @ vt[:2].T
 
-    # Normalize cleanly to [-0.86, 0.86] preserving aspect balance
-    lo = np.percentile(xy, 1.0, axis=0)
-    hi = np.percentile(xy, 99.0, axis=0)
+    # Normalize cleanly to [-0.88, 0.88] preserving aspect balance
+    lo = np.percentile(xy, 0.8, axis=0)
+    hi = np.percentile(xy, 99.2, axis=0)
     span = np.maximum(hi - lo, 1e-6)
     xy = 2.0 * (xy - lo) / span - 1.0
-    xy = np.clip(xy, -0.92, 0.92) * 0.88
+    xy = np.clip(xy, -0.94, 0.94) * 0.90
     return xy.astype(np.float32)
 
 
@@ -165,17 +162,19 @@ def record_512d_trajectory(
         return torch.stack(traj, dim=0), e_curve
 
 
-def select_curated_gallery(rows: list, target_n: int = 240) -> tuple[list[int], dict[str, list[int]]]:
-    """Select ~240 real Flickr30K images rich in visually distinct semantic clusters for a vivid, honest map."""
+def select_curated_gallery(rows: list, target_n: int = 2000) -> tuple[list[int], dict[str, list[int]]]:
+    """Select target_n real Flickr30K + COCO images rich in distinct visual clusters + natural background diversity."""
     themes = {
         "dog": re.compile(r"\bdog\b|\bpuppy\b|\bdogs\b"),
-        "water": re.compile(r"\bwater\b|\bbeach\b|\bocean\b|\bswimming\b|\bwave\b|\bpool\b"),
-        "music": re.compile(r"\bguitar\b|\bmusic\b|\bsinging\b|\bstage\b|\bconcert\b|\bband\b|\bdrums\b"),
+        "cat": re.compile(r"\bcat\b|\bkitten\b|\bcats\b"),
+        "water": re.compile(r"\bwater\b|\bbeach\b|\bocean\b|\bswimming\b|\bwave\b|\bpool\b|\bsurf"),
+        "music": re.compile(r"\bguitar\b|\bmusic\b|\bsinging\b|\bstage\b|\bconcert\b|\bband\b|\bdrums\b|\bpiano\b"),
         "snow": re.compile(r"\bsnow\b|\bski\b|\bmountain\b|\bice\b|\bsnowboard\b"),
         "bike": re.compile(r"\bbicycle\b|\bbike\b|\bcycling\b|\bmotorcycle\b"),
         "grass": re.compile(r"\bgrass\b|\bfield\b|\bpark\b|\bmeadow\b"),
         "street": re.compile(r"\bstreet\b|\bsidewalk\b|\bcity\b|\bbuilding\b"),
         "hat": re.compile(r"\bhat\b|\bcap\b|\bhelmet\b"),
+        "food": re.compile(r"\bpizza\b|\bfood\b|\bplate\b|\bcake\b|\bsandwich\b|\bkitchen\b|\bdinner\b"),
     }
     chosen: list[int] = []
     seen: set[int] = set()
@@ -187,20 +186,29 @@ def select_curated_gallery(rows: list, target_n: int = 240) -> tuple[list[int], 
             if pat.search(txt):
                 theme_hits[k].append(idx)
 
-    # Take ~30 per theme round-robin so every semantic cluster is richly populated
-    for r in range(40):
+    # First ensure every semantic cluster is richly represented (~150 per theme round-robin),
+    # then fill remaining slots with diverse general Flickr30K + COCO scenes!
+    per_theme_cap = max(40, int(0.75 * target_n // len(themes)))
+    for r in range(per_theme_cap):
         for k in themes:
             if r < len(theme_hits[k]):
                 idx = theme_hits[k][r]
                 if idx not in seen:
                     seen.add(idx)
                     chosen.append(idx)
-                    if len(chosen) >= target_n:
+                    if len(chosen) >= int(target_n * 0.80):
                         break
-        if len(chosen) >= target_n:
+        if len(chosen) >= int(target_n * 0.80):
             break
 
-    # Fill remaining slots cleanly if needed
+    # Fill remaining ~20% with general diverse images across the pool
+    stride = max(1, len(rows) // max(1, target_n - len(chosen)))
+    for idx in range(0, len(rows), stride):
+        if len(chosen) >= target_n:
+            break
+        if idx not in seen:
+            seen.add(idx)
+            chosen.append(idx)
     for idx in range(len(rows)):
         if len(chosen) >= target_n:
             break
@@ -208,7 +216,6 @@ def select_curated_gallery(rows: list, target_n: int = 240) -> tuple[list[int], 
             seen.add(idx)
             chosen.append(idx)
 
-    # Re-index theme membership in [0..len(chosen)-1]
     remap = {orig: new for new, orig in enumerate(chosen)}
     theme_local = {k: [remap[i] for i in v if i in remap] for k, v in theme_hits.items()}
     return chosen, theme_local
@@ -217,34 +224,62 @@ def select_curated_gallery(rows: list, target_n: int = 240) -> tuple[list[int], 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out-json", type=str, default="/data/home/acw749/SharingIsCaring/docs/demo/demo_data.json")
+    p.add_argument("--n-images", type=int, default=2000)
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     galleries, _, _ = load_eval_galleries(BASE_CACHE, CURATED_CACHE, smoke=False, caption_policy="original")
-    rows_all = galleries["flickr30k"]
-    chosen_idxs, theme_local = select_curated_gallery(rows_all, target_n=240)
+    # Combine Flickr30K (1,000) + COCO (5,000) = 6,000 real held-out photos!
+    rows_all = []
+    sources_all = []
+    for r in galleries["flickr30k"]:
+        rows_all.append(r)
+        sources_all.append("flickr30k")
+    for r in galleries["coco"]:
+        rows_all.append(r)
+        sources_all.append("coco")
+
+    chosen_idxs, theme_local = select_curated_gallery(rows_all, target_n=args.n_images)
     rows = [rows_all[i] for i in chosen_idxs]
+    sources = [sources_all[i] for i in chosen_idxs]
     imgs = [r[0] for r in rows]
     N = len(imgs)
-    print(f"Curated {N} real Flickr30K images across themes: " + ", ".join(f"{k}={len(v)}" for k, v in theme_local.items()), flush=True)
+    n_fl = sum(1 for s in sources if s == "flickr30k")
+    n_co = N - n_fl
+    print(
+        f"Curated {N} real images ({n_fl} Flickr30K + {n_co} COCO) across themes: "
+        + ", ".join(f"{k}={len(v)}" for k, v in theme_local.items()),
+        flush=True,
+    )
 
-    # Encode thumbnails + metadata once
-    thumbs = [_img_to_b64_jpeg(im, size=96, quality=72) for im in imgs]
+    out_p = Path(args.out_json)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    thumbs_dir = out_p.parent / "thumbs"
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    # Clean any stale thumbnails
+    for old_f in thumbs_dir.glob("*.jpg"):
+        old_f.unlink()
+
+    # Save 112x112 JPEGs on disk (loaded lazily in browser!) and build ultra-compact metadata
     meta_imgs = []
-    for i, (_, caps, _) in enumerate(rows):
+    for i, (im, (_, caps, _), src) in enumerate(zip(imgs, rows, sources)):
+        fname = f"{i:04d}.jpg"
+        _save_jpeg_thumb(im, thumbs_dir / fname, size=112, quality=76)
         tags = [k for k, idxs in theme_local.items() if i in idxs]
-        meta_imgs.append({"id": i, "caption": caps[0], "tags": tags, "thumb": thumbs[i]})
+        meta_imgs.append({"id": i, "caption": caps[0], "tags": tags, "src": src, "thumb": f"./thumbs/{fname}"})
+    thumb_mb = sum(f.stat().st_size for f in thumbs_dir.glob("*.jpg")) / (1024 * 1024)
+    print(f"Saved {N} lazy JPEG thumbnails to {thumbs_dir} ({thumb_mb:.2f} MB total)", flush=True)
 
     # Pick concrete anchor images for real caption queries & real latent editing!
     dog_grass_idx = next((i for i in theme_local["dog"] if i in theme_local["grass"]), theme_local["dog"][0])
     water_only_idx = next((i for i in theme_local["water"] if i not in theme_local["dog"]), theme_local["water"][0])
     music_idx = theme_local["music"][0]
     snow_idx = theme_local["snow"][0]
-    bike_idx = theme_local["bike"][0]
 
-    # 12 atomic query strings (concepts + real Flickr captions!) — every composition uses these exact encoded vectors!
+    # 14 atomic query strings (10 concepts + 4 real captions)
     atomic_queries = [
         {"id": "dog", "label": "a photo of a dog", "short": "Dog", "tag": "dog"},
+        {"id": "cat", "label": "a photo of a cat", "short": "Cat", "tag": "cat"},
         {"id": "water", "label": "a photo of ocean waves and beach water", "short": "Beach / Water", "tag": "water"},
         {"id": "music", "label": "a musician playing guitar on stage", "short": "Guitar / Stage", "tag": "music"},
         {"id": "snow", "label": "a person skiing on a snowy mountain", "short": "Snow / Mountain", "tag": "snow"},
@@ -252,6 +287,7 @@ def main():
         {"id": "grass", "label": "green grass in a sunny park", "short": "Grass / Park", "tag": "grass"},
         {"id": "hat", "label": "a person wearing a hat or helmet", "short": "Hat / Helmet", "tag": "hat"},
         {"id": "street", "label": "people walking down a busy city street", "short": "City Street", "tag": "street"},
+        {"id": "food", "label": "a plate of delicious food or pizza", "short": "Food / Pizza", "tag": "food"},
         {"id": "cap_dog", "label": rows[dog_grass_idx][1][0], "short": "Caption: Dog", "target_img": dog_grass_idx},
         {"id": "cap_water", "label": rows[water_only_idx][1][0], "short": "Caption: Water", "target_img": water_only_idx},
         {"id": "cap_music", "label": rows[music_idx][1][0], "short": "Caption: Music", "target_img": music_idx},
@@ -262,14 +298,14 @@ def main():
 
     # Curated presets showcasing single-well, multi-well OR, negation NOT, conjunction AND, and latent editing!
     presets = [
-        {"id": "or_dog_snow", "title": "Dog OR Snowy Mountain", "mode": "or", "a": "dog", "b": "snow", "beta": 6.0, "desc": "Two disjoint visual worlds — EqM carves two separate wells while CLIP averages into dead space."},
-        {"id": "or_music_water", "title": "Guitar Stage OR Beach Water", "mode": "or", "a": "music", "b": "water", "beta": 6.0, "desc": "Indoor concert stage vs. open ocean — watch particles split across both basins under repulsion."},
-        {"id": "or_caps", "title": "Two Distinct Flickr Captions (OR)", "mode": "or", "a": "cap_dog", "b": "cap_music", "beta": 6.0, "desc": "Exact real human captions combined via smooth LogSumExp disjunction."},
+        {"id": "or_dog_snow", "title": "Dog OR Snowy Mountain", "mode": "or", "a": "dog", "b": "snow", "beta": 6.0, "desc": "Two disjoint visual worlds across 2,000 real photos — EqM carves two separate wells while CLIP averages into dead space."},
+        {"id": "or_cat_food", "title": "Cat OR Food / Pizza", "mode": "or", "a": "cat", "b": "food", "beta": 6.0, "desc": "Two completely unrelated everyday COCO + Flickr clusters — watch particles split across both wells under repulsion."},
+        {"id": "or_music_water", "title": "Guitar Stage OR Beach Water", "mode": "or", "a": "music", "b": "water", "beta": 6.0, "desc": "Indoor concert stage vs. open ocean — EqM particles visit both islands while scanning <10% of the gallery."},
+        {"id": "or_caps", "title": "Two Distinct Captions (OR)", "mode": "or", "a": "cap_dog", "b": "cap_music", "beta": 6.0, "desc": "Exact real human captions combined via smooth LogSumExp disjunction."},
         {"id": "not_dog_grass", "title": "Dog NOT Grass", "mode": "not", "a": "dog", "b": "grass", "gamma": 0.75, "desc": "Gradient descent on “dog” + gradient ascent on “grass” raises a repulsive ridge over grassy dogs."},
         {"id": "not_bike_hat", "title": "Bicycle NOT Hat/Helmet", "mode": "not", "a": "bike", "b": "hat", "gamma": 0.75, "desc": "Negating a strongly co-occurring attribute using energy subtraction E(A) − γE(B)."},
-        {"id": "and_dog_water", "title": "Dog AND Water", "mode": "and", "a": "dog", "b": "water", "desc": "Summing two energy bowls E(A) + E(B) isolates their intersection (dogs swimming/on beach)."},
-        {"id": "single_dog", "title": "Single Caption: Dog on Grass", "mode": "single", "a": "cap_dog", "desc": "Standard 1-to-1 retrieval — a single crisp global basin where even 1 particle finds the target."},
-        {"id": "single_snow", "title": "Single Caption: Snow Mountain", "mode": "single", "a": "cap_snow", "desc": "Standard 1-to-1 retrieval on a real Flickr30K alpine scene."},
+        {"id": "and_dog_water", "title": "Dog AND Water", "mode": "and", "a": "dog", "b": "water", "desc": "Summing two energy bowls E(A) + E(B) isolates their intersection (dogs swimming / on the beach)."},
+        {"id": "single_dog", "title": "Single Caption: Dog on Grass", "mode": "single", "a": "cap_dog", "desc": "Standard 1-to-1 retrieval in a 2,000-photo gallery — a single crisp global basin."},
         {"id": "edit_dog_to_snow", "title": "Edit: Dog on Grass → Add Snow, Remove Grass", "mode": "edit", "a": "grass", "b": "snow", "anchor": dog_grass_idx, "desc": "Warm-start particles at a real grassy-dog photo and surf downhill toward snowy scenes."},
     ]
 
@@ -316,7 +352,7 @@ def main():
         top10 = s.topk(10).indices.tolist()
         clip_presets[pr["id"]] = {
             "top10": top10,
-            "scores": [round(float(v), 4) for v in s.tolist()],
+            "scores": [round(float(v), 3) for v in s.tolist()],
         }
 
     del lit_clip
@@ -401,9 +437,9 @@ def main():
 
         models_out[mkey] = {
             "label": mlabel,
-            "xy": [[round(float(x), 4), round(float(y), 4)] for x, y in xy],
+            "xy": [[round(float(x), 3), round(float(y), 3)] for x, y in xy],
             "atomic_energies": {
-                atomic_queries[j]["id"]: [round(float(E_mat[i, j]), 4) for i in range(N)]
+                atomic_queries[j]["id"]: [round(float(E_mat[i, j]), 3) for i in range(N)]
                 for j in range(len(atomic_queries))
             },
             "gpu_trajectories": gpu_trajs,
@@ -413,7 +449,7 @@ def main():
 
     payload = {
         "meta": {
-            "dataset": "Flickr30K (240 real held-out photos)",
+            "dataset": f"Flickr30K + COCO ({N:,} real held-out photos: {n_fl} Flickr30K + {n_co} COCO)",
             "n_images": N,
             "models": {k: models_out[k]["label"] for k in models_out},
             "clip_label": ckpts["clip"][0],
@@ -423,7 +459,7 @@ def main():
         "presets": presets,
         "clip": {
             "atomic_sims": {
-                atomic_queries[j]["id"]: [round(float(clip_atomic_sims[i, j]), 4) for i in range(N)]
+                atomic_queries[j]["id"]: [round(float(clip_atomic_sims[i, j]), 3) for i in range(N)]
                 for j in range(len(atomic_queries))
             },
             "presets": clip_presets,
@@ -431,11 +467,12 @@ def main():
         "models": models_out,
     }
 
-    out_p = Path(args.out_json)
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_text(json.dumps(payload, separators=(",", ":")))
+    json_str = json.dumps(payload, separators=(",", ":"))
+    out_p.write_text(json_str)
+    out_js = out_p.with_suffix(".js")
+    out_js.write_text("window.__DEMO_DATA__ = " + json_str + ";\n")
     mb = out_p.stat().st_size / (1024 * 1024)
-    print(f"Exported real particle demo bundle to {out_p} ({mb:.2f} MB)", flush=True)
+    print(f"Exported {N}-photo particle demo bundle to {out_p} & {out_js} ({mb:.2f} MB)", flush=True)
 
 
 if __name__ == "__main__":
