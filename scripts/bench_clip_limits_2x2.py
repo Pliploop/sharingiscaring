@@ -89,10 +89,24 @@ class UnifiedBenchModel(nn.Module):
     ):
         super().__init__()
         self.variant = variant
-        self.use_gen = variant in ("MRePR", "MLP-MRePR", "EqM-MRePR")
-        self.use_energy = variant in ("MLP-CLIP", "EqM-CLIP", "EqM-CLIP-w02", "MLP-MRePR", "EqM-MRePR")
-        self.use_eqm = variant in ("EqM-CLIP", "EqM-CLIP-w02", "EqM-MRePR")
-        self.w_eqm = 0.2 if variant == "EqM-CLIP-w02" else float(w_eqm)
+        self.use_gen = variant.startswith(("MRePR", "MLP-MRePR", "EqM-MRePR"))
+        self.use_energy = variant.startswith(("MLP-", "EqM-"))
+        self.use_eqm = variant.startswith("EqM-")
+        self.eqm_sym = ("Sym" in variant) or ("PMIMW" in variant)
+        self.eqm_detach_cond = ("Det" in variant) or ("PMIMW" in variant)
+        self.eqm_pmi_mw = "PMIMW" in variant
+        if "t035" in variant:
+            self.eqm_pmi_temp = 0.35
+        elif "t05" in variant:
+            self.eqm_pmi_temp = 0.5
+        else:
+            self.eqm_pmi_temp = 1.0
+        if variant == "EqM-CLIP-w02":
+            self.w_eqm = 0.2
+        elif self.eqm_sym:
+            self.w_eqm = 0.25
+        else:
+            self.w_eqm = float(w_eqm)
 
         # Identical RoPEViT visual & text encoders across ALL 6 variants!
         cfg = MRePRConfig(
@@ -140,7 +154,14 @@ class UnifiedBenchModel(nn.Module):
         )
         self.backbone = MultimodalRePR(cfg)
         self.energy_head = (
-            EqMEnergyHead(repr_dim=repr_dim, hidden_dim=192, num_blocks=3, eqm_cutoff=0.6, eqm_grad_scale=1.0)
+            EqMEnergyHead(
+                repr_dim=repr_dim,
+                hidden_dim=192,
+                num_blocks=3,
+                eqm_cutoff=0.6,
+                eqm_grad_scale=1.0,
+                symmetric=self.eqm_sym,
+            )
             if self.use_energy
             else None
         )
@@ -175,11 +196,17 @@ class UnifiedBenchModel(nn.Module):
                 logits = self.energy_head.score_matrix(zm, zt)
             labels = torch.arange(B, device=device)
             loss_nce = 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
-            loss_eqm = (
-                self.energy_head.eqm_loss(zm, zt, n_draws=2, detach_target=True, detach_cond=False)
-                if (self.use_eqm and self.energy_head is not None)
-                else patches.new_zeros(())
-            )
+            if self.use_eqm and self.energy_head is not None:
+                if self.eqm_sym:
+                    loss_eqm = self.energy_head.eqm_loss_bidir(
+                        zm, zt, n_draws=2, detach_target=True, detach_cond=self.eqm_detach_cond
+                    )
+                else:
+                    loss_eqm = self.energy_head.eqm_loss(
+                        zm, zt, n_draws=2, detach_target=True, detach_cond=self.eqm_detach_cond
+                    )
+            else:
+                loss_eqm = patches.new_zeros(())
             losses["nce"] = loss_nce
             losses["eqm"] = loss_eqm
             losses["total"] = loss_nce + self.w_eqm * loss_eqm
@@ -221,11 +248,41 @@ class UnifiedBenchModel(nn.Module):
         pred_cm = self.energy_head.score_pairs(zm_rep, zt_rep).reshape(B, G)
         loss_i2t = self.backbone._cm_repr_loss(pred_cm, pmi_i2t, G)
 
-        loss_eqm = (
-            self.energy_head.eqm_loss(zm, zt, n_draws=2, detach_target=True, detach_cond=False)
-            if self.use_eqm
-            else patches.new_zeros(())
-        )
+        if self.use_eqm:
+            if self.eqm_pmi_mw and ramp >= 1.0:
+                n_blk = B // G
+                d_r = zm.size(-1)
+                n_draws_mw = 2
+                pmi_blk = pmi_i2t.detach().float().reshape(n_blk, G, G)
+                zm_blk = zm[blocks]  # (n_blk, G, d)
+                zt_blk = zt[blocks]  # (n_blk, G, d)
+                diag_ref = torch.arange(G, device=device)[None, :, None].expand(n_blk, G, n_draws_mw)
+
+                probs_i = F.softmax(pmi_blk.transpose(1, 2) / self.eqm_pmi_temp, dim=-1)
+                idx_i = torch.multinomial(probs_i.reshape(B, G), num_samples=n_draws_mw, replacement=True).reshape(n_blk, G, n_draws_mw)
+                off_t2i = (idx_i != diag_ref).float().mean().detach()
+                zx_t2i = torch.gather(zm_blk, 1, idx_i.reshape(n_blk, G * n_draws_mw).unsqueeze(-1).expand(-1, -1, d_r)).reshape(B * n_draws_mw, d_r)
+                zq_t2i = zt_blk.unsqueeze(2).expand(n_blk, G, n_draws_mw, d_r).reshape(B * n_draws_mw, d_r)
+                lx = self.energy_head.eqm_loss(zx_t2i, zq_t2i, n_draws=1, detach_target=True, detach_cond=self.eqm_detach_cond)
+
+                probs_t = F.softmax(pmi_blk / self.eqm_pmi_temp, dim=-1)
+                idx_j = torch.multinomial(probs_t.reshape(B, G), num_samples=n_draws_mw, replacement=True).reshape(n_blk, G, n_draws_mw)
+                off_i2t = (idx_j != diag_ref).float().mean().detach()
+                zq_i2t = torch.gather(zt_blk, 1, idx_j.reshape(n_blk, G * n_draws_mw).unsqueeze(-1).expand(-1, -1, d_r)).reshape(B * n_draws_mw, d_r)
+                zx_i2t = zm_blk.unsqueeze(2).expand(n_blk, G, n_draws_mw, d_r).reshape(B * n_draws_mw, d_r)
+                lq = self.energy_head.eqm_loss_q(zx_i2t, zq_i2t, n_draws=1, detach_target=True, detach_cond=self.eqm_detach_cond)
+                loss_eqm = 0.5 * (lx + lq)
+                losses["offdiag"] = 0.5 * (off_t2i + off_i2t)
+            elif self.eqm_sym:
+                loss_eqm = self.energy_head.eqm_loss_bidir(
+                    zm, zt, n_draws=2, detach_target=True, detach_cond=self.eqm_detach_cond
+                )
+            else:
+                loss_eqm = self.energy_head.eqm_loss(
+                    zm, zt, n_draws=2, detach_target=True, detach_cond=self.eqm_detach_cond
+                )
+        else:
+            loss_eqm = patches.new_zeros(())
         losses["gen_text"] = gen_out["gen_text"]
         losses["gen_media"] = gen_out["gen_media"]
         losses["repr_i2t"] = loss_i2t
@@ -441,6 +498,16 @@ def evaluate_model(
         res["mm_part_prec10"] = p_pm
         res["mm_part_cov10"] = cov_pm
         res["mm_part_cand_frac"] = avg_u_mm / N_cat
+        # Measure distinct landing basins on natural 4-mode queries (cos < 0.85)
+        sim_mm = torch.einsum("qsd,qtd->qst", z_p_mm, z_p_mm).cpu()
+        basins_q = []
+        for q in range(Q_mm):
+            reps: list[int] = []
+            for s in range(z_p_mm.size(1)):
+                if not any(sim_mm[q, s, r].item() >= 0.85 for r in reps):
+                    reps.append(s)
+            basins_q.append(len(reps))
+        res["mm_part_basins"] = float(sum(basins_q) / Q_mm)
 
     # ---------------- 3. Zero-Shot Disjunction ("A OR B") ----------------
     od = suite["or_disj"]
@@ -700,8 +767,8 @@ def run_variant(
         model.update_ema(step, steps)
 
         if (step + 1) % max(1, steps // 5) == 0 or step == steps - 1:
-            parts = " ".join(f"{k}={float(v.item()):.3f}" for k, v in out.items() if k in ("total", "nce", "gen_text", "gen_media", "repr_i2t", "eqm"))
-            print(f"[{variant:10s}] step {step+1:4d}/{steps} ({time.perf_counter()-t0:5.1f}s) | {parts}", flush=True)
+            parts = " ".join(f"{k}={float(v.item()):.3f}" for k, v in out.items() if k in ("total", "nce", "gen_text", "gen_media", "repr_i2t", "eqm", "offdiag"))
+            print(f"[{variant:20s}] step {step+1:4d}/{steps} ({time.perf_counter()-t0:5.1f}s) | {parts}", flush=True)
 
     metrics = evaluate_model(model, suite, device=device)
     metrics["train_sec"] = float(time.perf_counter() - t0)
@@ -754,24 +821,22 @@ def main():
         ("Stg2R1", "spec_stage2_R1"),
         ("MM_Cov", "mm_full_cov10"),
         ("MM_PCov", "mm_part_cov10"),
+        ("MM_Bas", "mm_part_basins"),
         ("OR_Both", "or_full_both10"),
         ("OR_PBoth", "or_part_both10"),
         ("AND_P5", "and_full_prec5"),
         ("NOT_P5", "not_full_prec5"),
-        ("NOT_V5", "not_full_viol5"),
         ("SwapF", "swap_attr_fast"),
         ("EditS5", "edit_succ5"),
-        ("BB_Hid", "backbone_hidden_probe"),
-        ("Hd_Hid", "hidden_probe_acc"),
         ("RankMe", "rankme_img"),
     ]
-    hdr = f"{'Variant':10s} | " + " | ".join(f"{n:>8s}" for n, _ in cols)
+    hdr = f"{'Variant':22s} | " + " | ".join(f"{n:>8s}" for n, _ in cols)
     print("\n" + hdr)
     print("-" * len(hdr))
     for v in args.variants:
         r = all_res[v]
         vals = [f"{r[k]:8.3f}" if k in r else f"{'—':>8s}" for _, k in cols]
-        print(f"{v:10s} | " + " | ".join(vals))
+        print(f"{v:22s} | " + " | ".join(vals))
 
 
 if __name__ == "__main__":
