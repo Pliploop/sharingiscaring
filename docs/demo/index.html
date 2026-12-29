@@ -854,9 +854,34 @@
     </footer>
   </div>
 
+<script src="./demo_data.js?v=3"></script>
 <script>
 (() => {
   "use strict";
+
+  const showFatal = (stage, err) => {
+    const b = document.getElementById("loadingBanner");
+    const root = document.getElementById("appRoot");
+    if (root) root.style.display = "none";
+    if (b) {
+      b.style.display = "block";
+      const msg = (err && (err.message || String(err))) || "Unknown error";
+      b.innerHTML = `<div style="max-width:640px;margin:0 auto;text-align:left;border:1px solid #C8102E;padding:14px 16px;background:#fff;">
+        <div style="font-weight:500;color:#C8102E;margin-bottom:6px;">Observatory failed during: ${stage}</div>
+        <pre style="margin:0;white-space:pre-wrap;font-size:0.78rem;color:#151618;">${msg}</pre>
+      </div>`;
+    }
+  };
+  window.addEventListener("error", (ev) => {
+    if (!document.getElementById("appRoot") || document.getElementById("appRoot").style.display === "none") {
+      showFatal("runtime", ev.error || ev.message);
+    }
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    if (!document.getElementById("appRoot") || document.getElementById("appRoot").style.display === "none") {
+      showFatal("async boot", ev.reason);
+    }
+  });
 
   const GRID_N = 72; // 72x72 smooth topographic terrain grid
   const RBF_SIGMA2 = 0.042; // kernel width on [-1, 1]^2 manifold
@@ -1364,17 +1389,17 @@
   // Render 2D or 3D canvas
   function drawAll() {
     const rect = canvas.getBoundingClientRect();
+    const W = Math.max(300, rect.width || canvas.clientWidth || 720);
+    const H = Math.max(240, rect.height || canvas.clientHeight || 480);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cw = Math.max(300, Math.round(rect.width * dpr));
-    const ch = Math.max(240, Math.round(rect.height * dpr));
+    const cw = Math.round(W * dpr);
+    const ch = Math.round(H * dpr);
     if (canvas.width !== cw || canvas.height !== ch) {
       canvas.width = cw;
       canvas.height = ch;
     }
     ctx.save();
     ctx.scale(dpr, dpr);
-    const W = rect.width;
-    const H = rect.height;
 
     if (state.view === "2d") {
       draw2D(W, H);
@@ -1426,8 +1451,8 @@
         ds.sort();
         kth = ds[Math.min(state.kNN - 1, N - 1)] || 0.14;
         const [cx, cy] = worldTo2D(p.x, p.y, W, H);
-        const rx = kth * 0.5 * W;
-        const ry = kth * 0.5 * H;
+        const rx = Math.max(1, kth * 0.5 * W);
+        const ry = Math.max(1, kth * 0.5 * H);
         ctx.beginPath();
         ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -1480,13 +1505,13 @@
       for (let r = 0; r < shown.length; r++) {
         const idx = shown[r];
         const imgEl = state.thumbCache.get(idx);
-        if (!imgEl || !imgEl.complete) continue;
+        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) continue;
         const [px, py] = worldTo2D(xy[idx][0], xy[idx][1], W, H);
         const bx = Math.max(4, Math.min(W - sz - 4, px + 7));
         const by = Math.max(4, Math.min(H - sz - 4, py - sz - 5));
         ctx.fillStyle = "#F5F4F0";
         ctx.fillRect(bx - 1.5, by - 1.5, sz + 3, sz + 3);
-        ctx.drawImage(imgEl, bx, by, sz, sz);
+        try { ctx.drawImage(imgEl, bx, by, sz, sz); } catch (_) {}
         ctx.strokeStyle = "#151618";
         ctx.lineWidth = 1;
         ctx.strokeRect(bx - 1.5, by - 1.5, sz + 3, sz + 3);
@@ -1624,16 +1649,17 @@
 
   function drawSparkline() {
     const rect = sparkCanvas.getBoundingClientRect();
+    const w = Math.max(120, rect.width || sparkCanvas.clientWidth || 240);
+    const h = Math.max(48, rect.height || sparkCanvas.clientHeight || 62);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = Math.max(120, Math.round(rect.width * dpr));
-    const H = Math.max(48, Math.round(rect.height * dpr));
+    const W = Math.round(w * dpr);
+    const H = Math.round(h * dpr);
     if (sparkCanvas.width !== W || sparkCanvas.height !== H) {
       sparkCanvas.width = W;
       sparkCanvas.height = H;
     }
     sctx.save();
     sctx.scale(dpr, dpr);
-    const w = rect.width, h = rect.height;
     sctx.clearRect(0, 0, w, h);
 
     const hist = state.energyHistory;
@@ -2035,47 +2061,76 @@
   }
 
   async function boot() {
+    const setStatus = (msg) => {
+      const b = $("loadingBanner");
+      if (b) b.textContent = msg;
+    };
+
     try {
-      const resp = await fetch("./demo_data.json");
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      state.data = await resp.json();
+      if (window.__DEMO_DATA__) {
+        state.data = window.__DEMO_DATA__;
+      } else {
+        setStatus("Fetching real 25k energy fields (1.6 MB)…");
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
+        const resp = await fetch("./demo_data.json?v=3", {
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching demo_data.json`);
+        state.data = await resp.json();
+      }
     } catch (err) {
-      $("loadingBanner").innerHTML = `Could not load <code>demo_data.json</code> (${err.message}). Start a local server in <code>docs/demo/</code> with <code>python3 -m http.server 8080</code> and open <code>http://localhost:8080</code>.`;
+      showFatal("loading dataset (demo_data.js / demo_data.json)", err);
       return;
     }
 
-    // Preload thumbnail Image objects for crisp map rendering
-    state.data.images.forEach((im) => {
-      const el = new Image();
-      el.src = im.thumb;
-      state.thumbCache.set(im.id, el);
-    });
+    try {
+      setStatus("Initializing 240 Flickr30K photographs & energy controls…");
+      // Preload thumbnail Image objects for crisp map rendering
+      state.data.images.forEach((im) => {
+        const el = new Image();
+        el.src = im.thumb;
+        state.thumbCache.set(im.id, el);
+      });
 
-    // Populate preset chips
-    const pbar = $("presetBar");
-    state.data.presets.forEach((pr) => {
-      const b = document.createElement("button");
-      b.className = "preset-chip";
-      b.dataset.preset = pr.id;
-      b.textContent = pr.title;
-      b.addEventListener("click", () => applyPreset(pr.id));
-      pbar.appendChild(b);
-    });
+      // Populate preset chips
+      const pbar = $("presetBar");
+      state.data.presets.forEach((pr) => {
+        const b = document.createElement("button");
+        b.className = "preset-chip";
+        b.dataset.preset = pr.id;
+        b.textContent = pr.title;
+        b.addEventListener("click", () => applyPreset(pr.id));
+        pbar.appendChild(b);
+      });
 
-    // Populate A / B atomic query selects
-    const selA = $("selA"), selB = $("selB");
-    state.data.atomic_queries.forEach((q) => {
-      const o1 = document.createElement("option");
-      o1.value = q.id; o1.textContent = `${q.short} — ${q.label.slice(0, 42)}`;
-      selA.appendChild(o1);
-      selB.appendChild(o1.cloneNode(true));
-    });
+      // Populate A / B atomic query selects
+      const selA = $("selA"), selB = $("selB");
+      state.data.atomic_queries.forEach((q) => {
+        const o1 = document.createElement("option");
+        o1.value = q.id; o1.textContent = `${q.short} — ${q.label.slice(0, 42)}`;
+        selA.appendChild(o1);
+        selB.appendChild(o1.cloneNode(true));
+      });
 
-    $("loadingBanner").style.display = "none";
-    $("appRoot").style.display = "block";
-    wireEvents();
-    applyPreset(state.data.presets[0].id);
-    requestAnimationFrame(tick);
+      $("loadingBanner").style.display = "none";
+      $("appRoot").style.display = "block";
+      wireEvents();
+      applyPreset(state.data.presets[0].id);
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => drawAll());
+        ro.observe($("canvasStage"));
+      }
+      requestAnimationFrame(() => {
+        drawAll();
+        requestAnimationFrame(tick);
+      });
+    } catch (err) {
+      showFatal("initializing observatory UI & terrain", err);
+    }
   }
 
   boot();
