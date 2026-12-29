@@ -79,7 +79,8 @@ def main():
     p.add_argument("--mar-t2i-every", type=int, default=4)
     p.add_argument("--gen-warmup-steps", type=int, default=0)
     p.add_argument("--repr-every", type=int, default=1)
-    p.add_argument("--caption-policy", type=str, default="original", choices=["original", "mixed"])
+    p.add_argument("--caption-policy", type=str, default="original", choices=["original", "mixed", "multicap"])
+    p.add_argument("--data-mix", type=str, default="laion_coyo", choices=["laion_coyo", "all5"])
     p.add_argument("--num-workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=17)
     p.add_argument("--wandb-project", type=str, default="Sharing-Is-Caring")
@@ -133,6 +134,7 @@ def main():
         batch_size=args.batch_size,
         seed=args.seed,
         caption_policy=args.caption_policy,
+        data_mix=args.data_mix,
         smoke=args.smoke,
         num_workers=args.num_workers,
         tokenizer_name="bert-base-uncased",

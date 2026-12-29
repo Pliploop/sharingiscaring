@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import random
+import re
 import tarfile
 import threading
 import time
@@ -114,6 +115,59 @@ class _AheadStream:
             self.source.close()
 
 
+DENSE_CAPTION_FIELDS = (
+    "caption_florence-2-large",
+    "caption_internvl-3-8b",
+    "caption_sharegpt4v-7b",
+    "caption_gemini-2.5-flash-lite",
+)
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _sample_subcaption(text: str, rng_byte: int, max_chars: int = 240) -> str:
+    """DreamLIP/CLIPS-style random 1-2 sentence sampling for long dense captions so secondary attributes are learned."""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return text
+    sents = [s.strip() for s in _SENT_SPLIT_RE.split(text) if s.strip()]
+    if len(sents) <= 1:
+        return text
+    n_take = 1 if (rng_byte & 1) == 0 else 2
+    # 50% opening span (main subject), 50% random interior/later span (secondary objects & attributes)
+    if (rng_byte & 2) == 0 or len(sents) <= n_take:
+        start = 0
+    else:
+        start = (rng_byte >> 2) % (len(sents) - n_take + 1)
+    return " ".join(sents[start : start + n_take]).strip()
+
+
+def _select_caption(meta: dict, caption_policy: str, seed: int, shard: str, key: str) -> str | None:
+    """Select caption string according to caption_policy ('original', 'mixed', or 'multicap')."""
+    if caption_policy == "original":
+        cap = meta.get("caption_original")
+        return cap.strip() if isinstance(cap, str) and cap.strip() else None
+
+    h = hashlib.sha256(f"{seed}/{shard}/{key}".encode()).digest()
+    if caption_policy == "mixed":
+        field = "caption_original" if h[0] < 128 else "caption_florence-2-large"
+        cap = meta.get(field)
+        return cap.strip() if isinstance(cap, str) and cap.strip() else None
+
+    if caption_policy == "multicap":
+        orig = meta.get("caption_original")
+        has_orig = isinstance(orig, str) and bool(orig.strip())
+        # 30% original alt-text when available (keeps concise web/human query style); 70% diverse dense VLM captions
+        if has_orig and h[0] < 77:
+            return orig.strip()
+        avail = [meta[f].strip() for f in DENSE_CAPTION_FIELDS if isinstance(meta.get(f), str) and meta[f].strip()]
+        if avail:
+            chosen = avail[h[1] % len(avail)]
+            return _sample_subcaption(chosen, h[2])
+        return orig.strip() if has_orig else None
+
+    raise ValueError(f"Unknown caption_policy: {caption_policy}")
+
+
 def _iter_shard_items(
     rev: str,
     shard: str,
@@ -145,22 +199,15 @@ def _iter_shard_items(
                 parts = {}
                 try:
                     meta = json.loads(raw)
-                    if caption_policy == "original":
-                        field = "caption_original"
-                    elif caption_policy == "mixed":
-                        pick = hashlib.sha256(f"{seed}/{shard}/{key}".encode()).digest()[0]
-                        field = "caption_original" if pick < 128 else "caption_florence-2-large"
-                    else:
-                        raise ValueError(f"Unknown caption_policy: {caption_policy}")
-                    caption = meta.get(field)
-                    if not isinstance(caption, str) or not caption.strip():
+                    caption = _select_caption(meta, caption_policy, seed, shard, key or "")
+                    if not caption:
                         continue
                     source = str(meta.get("id", key))
                     digest = hashlib.sha256(blob).hexdigest()
                     arr = _decode_jpeg_224_u8(blob)
                 except Exception:
                     continue
-                yield arr, caption.strip(), digest, source
+                yield arr, caption, digest, source
     finally:
         stream.close()
 
@@ -191,10 +238,11 @@ def load_eval_galleries(
             rows.append((x, list(caps), dig))
         galleries[key] = rows[:64] if smoke else rows
 
-    # 2. Curated MONET held-out (2048 LAION/COYO 80/20): 100% caption_original by default, or 50/50 mixed
+    # 2. Curated MONET held-out (2048 LAION/COYO 80/20): keep orig100-heldout.pt for both 'original' & 'multicap'
+    # so all 4 eval galleries remain 100% identical across data-mix experiments!
     orig_path = curated_cache / "orig100_1221" / "orig100-heldout.pt"
     mixed_path = curated_cache / "image-heldout.pt"
-    heldout_path = orig_path if (caption_policy == "original" and orig_path.exists()) else mixed_path
+    heldout_path = orig_path if (caption_policy in ("original", "multicap") and orig_path.exists()) else mixed_path
     cur_rows = torch.load(heldout_path, map_location="cpu", weights_only=True)
     monet_cur = []
     for x, caps, meta in cur_rows:
@@ -241,35 +289,30 @@ def load_eval_galleries(
 
 
 class _MONETStreamDataset(IterableDataset):
-    """Multi-process + multi-threaded read-ahead HTTPS range-streaming 80% LAION / 20% COYO dataset."""
+    """Multi-process + multi-threaded read-ahead HTTPS range-streaming MONET dataset (laion_coyo 80/20 or all5 mix)."""
 
     def __init__(
         self,
         rev: str,
-        laion_shards: list[str],
-        coyo_shards: list[str],
+        subset_specs: list[tuple[list[str], int]],
         forbid_digests: set[str],
         forbid_sources: set[str],
         batch_size: int = 128,
         seed: int = 17,
         caption_policy: str = "original",
-        n_laion_workers: int = 4,
-        n_coyo_workers: int = 1,
         tokenizer_name: str | None = "bert-base-uncased",
         max_text_len: int = 64,
     ):
         super().__init__()
         self.rev = rev
-        self.laion_shards = laion_shards
-        self.coyo_shards = coyo_shards
+        # list of (shards_list, n_worker_threads_for_subset); batcher draws 1 item per worker round-robin
+        self.subset_specs = subset_specs
+        self.n_workers = sum(nw for _, nw in subset_specs)
         self.forbid_digests = forbid_digests
         self.forbid_sources = forbid_sources
         self.batch_size = batch_size
         self.seed = seed
         self.caption_policy = caption_policy
-        self.n_laion = n_laion_workers
-        self.n_coyo = n_coyo_workers
-        self.n_workers = n_laion_workers + n_coyo_workers
         self.tokenizer_name = tokenizer_name
         self.max_text_len = max_text_len
 
@@ -277,8 +320,13 @@ class _MONETStreamDataset(IterableDataset):
         wi = torch.utils.data.get_worker_info()
         proc_id = 0 if wi is None else wi.id
         n_procs = 1 if wi is None else wi.num_workers
-        my_laion = self.laion_shards[proc_id::n_procs]
-        my_coyo = self.coyo_shards[proc_id::n_procs]
+
+        # Assign each thread (subset_shards, w_idx, stride) cleanly across DataLoader worker processes
+        worker_assignments: list[tuple[list[str], int, int]] = []
+        for shards, nw in self.subset_specs:
+            my_shards = shards[proc_id::n_procs]
+            for w_idx in range(nw):
+                worker_assignments.append((my_shards, w_idx, nw))
 
         tokenizer = None
         if self.tokenizer_name:
@@ -293,10 +341,7 @@ class _MONETStreamDataset(IterableDataset):
         fetch_pool = ThreadPoolExecutor(max_workers=self.n_workers, thread_name_prefix="http_ahead")
 
         def worker_fn(idx: int):
-            is_coyo = idx >= self.n_laion
-            shards = my_coyo if is_coyo else my_laion
-            w_idx = (idx - self.n_laion) if is_coyo else idx
-            stride = self.n_coyo if is_coyo else self.n_laion
+            shards, w_idx, stride = worker_assignments[idx]
             rng = random.Random(self.seed + 901 + proc_id * 37 + idx)
             buf = []
             epoch = 0
@@ -338,11 +383,8 @@ class _MONETStreamDataset(IterableDataset):
                         continue
                 epoch += 1
 
-        # Exact 4:1 LAION:COYO cycle (80/20 mix)
-        cycle = [
-            (j // 5) % self.n_coyo + self.n_laion if j % 5 == 4 else (j - j // 5) % self.n_laion
-            for j in range(5 * max(self.n_laion, self.n_coyo))
-        ]
+        # Exact proportional cycle across all worker streams (e.g. 4:1 LAION:COYO or 3:1:1:1:1 all5)
+        cycle = list(range(self.n_workers))
 
         def batcher_fn():
             seq = 0
@@ -428,6 +470,7 @@ class MONETDataModule(pl.LightningDataModule):
         batch_size: int = 128,
         seed: int = 17,
         caption_policy: str = "original",
+        data_mix: str = "laion_coyo",
         smoke: bool = False,
         num_workers: int = 4,
         tokenizer_name: str | None = "bert-base-uncased",
@@ -439,6 +482,7 @@ class MONETDataModule(pl.LightningDataModule):
         self.batch_size = batch_size
         self.seed = seed
         self.caption_policy = caption_policy
+        self.data_mix = data_mix
         self.smoke = smoke
         self.num_workers = 0 if smoke else num_workers
         self.tokenizer_name = tokenizer_name
@@ -465,10 +509,22 @@ class MONETDataModule(pl.LightningDataModule):
         files = manifest["files"][16:]  # exclude original 16 reserved Florence holdout shards
         laion = [p for p in files if p.split("/")[1] == "laion"][8:]  # exclude 8 curated holdout shards
         coyo = [p for p in files if p.split("/")[1] == "coyo"][2:]    # exclude 2 curated holdout shards
+
+        if self.data_mix == "laion_coyo":
+            subset_specs = [(laion, 4), (coyo, 1)]
+        elif self.data_mix == "all5":
+            cc_by = [p for p in files if p.split("/")[1] == "commoncatalog-cc-by"]
+            mega = [p for p in files if p.split("/")[1] == "megalith10m"]
+            cc12m = [p for p in files if p.split("/")[1] == "cc12m"]
+            # Balanced 7-stream mix across all 5 MONET subsets (~105M unique images):
+            # 3/7 LAION (~43%), 1/7 COYO (~14%), 1/7 CommonCatalog-CC-BY (~14%), 1/7 Megalith10M (~14%), 1/7 CC12M (~14%)
+            subset_specs = [(laion, 3), (coyo, 1), (cc_by, 1), (mega, 1), (cc12m, 1)]
+        else:
+            raise ValueError(f"Unknown data_mix: {self.data_mix}")
+
         self.train_ds = _MONETStreamDataset(
             rev=rev,
-            laion_shards=laion,
-            coyo_shards=coyo,
+            subset_specs=subset_specs,
             forbid_digests=self.forbid_digests,
             forbid_sources=self.forbid_sources,
             batch_size=self.batch_size,
