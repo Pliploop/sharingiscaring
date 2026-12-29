@@ -425,7 +425,7 @@ def eval_model(
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out-json", type=str, default="/gpfs/scratch/acw749/sharing_is_caring/eval_eqm_clip_25k_vs_clip.json")
-    p.add_argument("--suite", type=str, default="clip", choices=["clip", "full2x2"])
+    p.add_argument("--suite", type=str, default="clip", choices=["clip", "full2x2", "v3"])
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -436,6 +436,10 @@ def main():
         targets = [
             ("Base CLIP (25k)", base / "stage1/clip-vitb-b128-25k-40693696/checkpoints/last.ckpt"),
             ("EqM-CLIP (25k)", base / "stage2f/eqm_clip-vitb-b128-25k-42142402/checkpoints/step-step=025000.ckpt"),
+        ]
+    elif args.suite == "v3":
+        targets = [
+            ("EqM-CLIP v3 Sym+Det (25k)", base / "stage2f/eqm_clip_sym_det-vitb-b128-25k-42270693/checkpoints/step-step=025000.ckpt"),
         ]
     else:
         targets = [

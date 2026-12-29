@@ -59,6 +59,7 @@ def main():
             "eqm_mrepr_sym_ema_let85_rand32",
             "eqm_mrepr_sym_det_ema_let85_rand32",
             "eqm_mrepr_pmimw_uh32_det",
+            "eqm_mrepr_pmimw_t05_uh32_det",
             "eqm_mrepr_pmimw_uh32_nodet",
         ],
     )
