@@ -26,4 +26,4 @@ PY=/data/home/acw749/conda-envs/dyno/bin/python
 echo "=== 25k Head-to-Head: EqM-CLIP (Particle Dropping) vs Base CLIP (Cosine) | Host=$(hostname) ==="
 
 exec "$PY" -u scripts/eval_eqm_clip_25k_vs_clip.py \
-    --out-json "/gpfs/scratch/acw749/sharing_is_caring/eval_eqm_clip_25k_vs_clip_${SLURM_JOB_ID}.json"
+    --out-json "/gpfs/scratch/acw749/sharing_is_caring/eval_eqm_25k_${SLURM_JOB_ID}.json" "$@"

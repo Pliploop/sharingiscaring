@@ -141,10 +141,22 @@ def eval_model(
             )
             m_pt2i = _rank_metrics_from_top(top_t2i, tgt_t2i)
 
-            # I->T particle dropping (Adam-Spherical, k=32)
+            # I->T particle dropping (Adam-Spherical for v1 asym, NAG for v2 sym — avoid double prior when eh.symmetric!)
+            extra_q = 0.0 if eh.symmetric else 0.5
             zp_i2t = descend_with_optimizer(
-                lambda zq: eh.energy_pairs(zx_i2t[:, None, :].expand_as(zq), zq) + 0.5 * zq.pow(2).sum(dim=-1),
-                n_queries=Q, dim=dim, device=device, opt_name="adam", n_particles=16, steps=30, lr=0.08, beta2=0.90, project_every_step=True, seed=seed,
+                lambda zq: eh.energy_pairs(zx_i2t[:, None, :].expand_as(zq), zq)
+                + (extra_q * zq.pow(2).sum(dim=-1) if extra_q > 0 else 0.0),
+                n_queries=Q,
+                dim=dim,
+                device=device,
+                opt_name="nag" if eh.symmetric else "adam",
+                n_particles=16,
+                steps=30,
+                lr=0.25 if eh.symmetric else 0.08,
+                momentum=0.75,
+                beta2=0.90,
+                project_every_step=(not eh.symmetric),
+                seed=seed,
             )
             top_i2t, u_i2t = particle_ann_retrieve(
                 zp_i2t, zt_g,
@@ -413,16 +425,24 @@ def eval_model(
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out-json", type=str, default="/gpfs/scratch/acw749/sharing_is_caring/eval_eqm_clip_25k_vs_clip.json")
+    p.add_argument("--suite", type=str, default="clip", choices=["clip", "full2x2"])
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     galleries, _, _ = load_eval_galleries(BASE_CACHE, CURATED_CACHE, smoke=False, caption_policy="original")
     base = Path("/gpfs/scratch/acw749/sharing_is_caring")
 
-    targets = [
-        ("Base CLIP (25k)", base / "stage1/clip-vitb-b128-25k-40693696/checkpoints/last.ckpt"),
-        ("EqM-CLIP (25k)", base / "stage2f/eqm_clip-vitb-b128-25k-42142402/checkpoints/step-step=025000.ckpt"),
-    ]
+    if args.suite == "clip":
+        targets = [
+            ("Base CLIP (25k)", base / "stage1/clip-vitb-b128-25k-40693696/checkpoints/last.ckpt"),
+            ("EqM-CLIP (25k)", base / "stage2f/eqm_clip-vitb-b128-25k-42142402/checkpoints/step-step=025000.ckpt"),
+        ]
+    else:
+        targets = [
+            ("S2e Arm1 Cosine-PMI (25k)", base / "stage2e/ema_let85_rand32_symkl-vitb-b128-25k-41996925/checkpoints/last.ckpt"),
+            ("EqM-MRePR PMI+EqM (25k)", base / "stage2f/eqm_mrepr_ema_let85_rand32-vitb-b128-25k-42142401/checkpoints/step-step=025000.ckpt"),
+            ("EqM-CLIP v2 Sym (25k)", base / "stage2f/eqm_clip_sym-vitb-b128-25k-42175098/checkpoints/step-step=025000.ckpt"),
+        ]
     out = {}
     for name, path in targets:
         if not path.exists():

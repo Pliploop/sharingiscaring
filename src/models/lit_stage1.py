@@ -103,11 +103,11 @@ class MatchedCLIP(nn.Module):
             if self.cfg.w_eqm > 0:
                 if self.cfg.eqm_symmetric:
                     loss_eqm = self.energy_head.eqm_loss_bidir(
-                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False
+                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=self.cfg.eqm_detach_cond
                     )
                 else:
                     loss_eqm = self.energy_head.eqm_loss(
-                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=False
+                        zm_raw, zt_raw, n_draws=2, detach_target=True, detach_cond=self.cfg.eqm_detach_cond
                     )
             else:
                 loss_eqm = patches.new_zeros(())
@@ -819,6 +819,46 @@ def make_stage1_recipe(
             eqm_hidden_dim=sz["repr_dim"],
             eqm_symmetric=True,
             w_eqm=0.25,
+        )
+    if recipe == "eqm_clip_sym_det":
+        return "clip", MRePRConfig(
+            **shared,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            eqm_symmetric=True,
+            eqm_detach_cond=True,
+            w_eqm=0.25,
+        )
+    if recipe == "eqm_mrepr_sym_det_ema_let85_rand32":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            k_neg=31,
+            block_mining="random",
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            use_eqm_energy=True,
+            eqm_hidden_dim=sz["repr_dim"],
+            eqm_symmetric=True,
+            eqm_detach_cond=True,
+            w_eqm=0.25,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
         )
     if recipe == "eqm_mrepr_sym_ema_let85_rand32":
         return "mrepr", MRePRConfig(

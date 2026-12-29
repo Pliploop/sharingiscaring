@@ -55,7 +55,9 @@ def main():
             "eqm_mrepr_ema_let85_rand32",
             "eqm_clip",
             "eqm_clip_sym",
+            "eqm_clip_sym_det",
             "eqm_mrepr_sym_ema_let85_rand32",
+            "eqm_mrepr_sym_det_ema_let85_rand32",
         ],
     )
     p.add_argument("--teacher-bundle", type=str, default=None, help="Path to frozen Iter-1 teacher bundle (.pt) for Iter-2")
