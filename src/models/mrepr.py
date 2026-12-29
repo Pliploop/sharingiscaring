@@ -735,6 +735,9 @@ class MRePRConfig:
     eqm_hidden_dim: int = 512
     eqm_symmetric: bool = False  # Symmetric confining prior + bidirectional T->I & I->T EqM-E gradient matching
     eqm_detach_cond: bool = False  # Detach conditioning embedding in EqM loss so EqM shapes E_theta without squishing RankMe
+    eqm_pmi_multiwell: bool = False  # Sample EqM targets from Bayes PMI posterior softmax(PMI/tau) over block siblings!
+    eqm_pmi_temp: float = 1.0  # Temperature in nats for PMI-weighted multi-well sampling (1.0 = exact Bayes posterior)
+    eqm_pmi_min_ramp: float = 1.0  # Ramp threshold before enabling off-diagonal PMI multi-well sampling (post-warmup)
     w_eqm: float = 0.0  # Equilibrium Matching gradient-shaping loss weight on E_theta
     detach_enc_for_repr: bool = False
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
@@ -1945,7 +1948,56 @@ class MultimodalRePR(nn.Module):
 
         loss_eqm = patches.new_zeros(())
         if self.energy_head is not None and cfg.w_eqm > 0:
-            if cfg.eqm_symmetric:
+            use_pmi_mw = (
+                cfg.eqm_pmi_multiwell
+                and pmi_i2t_ref is not None
+                and block_g >= 2
+                and row_perm is not None
+                and repr_weight_scale >= cfg.eqm_pmi_min_ramp
+            )
+            if use_pmi_mw:
+                G = block_g
+                n_blk = B // G
+                d_r = r_i.size(-1)
+                n_draws_mw = 2
+                blocks = row_perm.reshape(n_blk, G)
+                pmi_blk = pmi_i2t_ref.detach().float().reshape(n_blk, G, G)
+                r_i_blk = r_i[blocks]  # (n_blk, G, d)
+                r_t_blk = r_t[blocks]  # (n_blk, G, d)
+                diag_ref = torch.arange(G, device=device)[None, :, None].expand(n_blk, G, n_draws_mw)
+
+                # T->I multi-well: sample target images from Bayes PMI posterior P(I | T_j) ~ softmax_i(PMI[i, j] / tau)
+                probs_i = F.softmax(pmi_blk.transpose(1, 2) / cfg.eqm_pmi_temp, dim=-1)  # (n_blk, G_t, G_i)
+                idx_i = torch.multinomial(probs_i.reshape(B, G), num_samples=n_draws_mw, replacement=True).reshape(
+                    n_blk, G, n_draws_mw
+                )
+                offdiag_t2i = (idx_i != diag_ref).float().mean().detach()
+                flat_idx_i = idx_i.reshape(n_blk, G * n_draws_mw).unsqueeze(-1).expand(-1, -1, d_r)
+                zx_t2i = torch.gather(r_i_blk, 1, flat_idx_i).reshape(B * n_draws_mw, d_r)
+                zq_t2i = r_t_blk.unsqueeze(2).expand(n_blk, G, n_draws_mw, d_r).reshape(B * n_draws_mw, d_r)
+                lx = self.energy_head.eqm_loss(
+                    zx_t2i, zq_t2i, n_draws=1, detach_target=True, detach_cond=cfg.eqm_detach_cond
+                )
+
+                if cfg.eqm_symmetric:
+                    # I->T multi-well: sample target texts from Bayes PMI posterior P(T | I_i) ~ softmax_j(PMI[i, j] / tau)
+                    probs_t = F.softmax(pmi_blk / cfg.eqm_pmi_temp, dim=-1)  # (n_blk, G_i, G_t)
+                    idx_j = torch.multinomial(probs_t.reshape(B, G), num_samples=n_draws_mw, replacement=True).reshape(
+                        n_blk, G, n_draws_mw
+                    )
+                    offdiag_i2t = (idx_j != diag_ref).float().mean().detach()
+                    flat_idx_j = idx_j.reshape(n_blk, G * n_draws_mw).unsqueeze(-1).expand(-1, -1, d_r)
+                    zq_i2t = torch.gather(r_t_blk, 1, flat_idx_j).reshape(B * n_draws_mw, d_r)
+                    zx_i2t = r_i_blk.unsqueeze(2).expand(n_blk, G, n_draws_mw, d_r).reshape(B * n_draws_mw, d_r)
+                    lq = self.energy_head.eqm_loss_q(
+                        zx_i2t, zq_i2t, n_draws=1, detach_target=True, detach_cond=cfg.eqm_detach_cond
+                    )
+                    loss_eqm = 0.5 * (lx + lq)
+                    losses["eqm_pmi_offdiag_mass"] = 0.5 * (offdiag_t2i + offdiag_i2t)
+                else:
+                    loss_eqm = lx
+                    losses["eqm_pmi_offdiag_mass"] = offdiag_t2i
+            elif cfg.eqm_symmetric:
                 loss_eqm = self.energy_head.eqm_loss_bidir(
                     r_i, r_t, n_draws=2, detach_target=True, detach_cond=cfg.eqm_detach_cond
                 )
