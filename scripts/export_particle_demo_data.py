@@ -67,6 +67,51 @@ def _compute_2d_layout(Z: np.ndarray, seed: int = 17) -> np.ndarray:
     return xy.astype(np.float32)
 
 
+def _compute_sphere_layout(Z: np.ndarray, seed: int = 17) -> np.ndarray:
+    """Compute a genuine, seam-free 3D unit-sphere (S^2) layout from 512-d unit embeddings."""
+    try:
+        from sklearn.manifold import TSNE
+
+        perp = min(38, max(15, Z.shape[0] // 50))
+        xyz = TSNE(
+            n_components=3,
+            perplexity=perp,
+            learning_rate="auto",
+            init="pca",
+            random_state=seed,
+            metric="cosine",
+        ).fit_transform(Z.astype(np.float32))
+    except Exception:
+        Zc = Z - Z.mean(axis=0, keepdims=True)
+        _, _, vt = np.linalg.svd(Zc, full_matrices=False)
+        xyz = Zc @ vt[:3].T
+
+    # Center & balance all 3 axes so clusters wrap evenly around the full unit sphere S^2
+    xyz = xyz - np.median(xyz, axis=0, keepdims=True)
+    xyz = xyz / np.maximum(np.std(xyz, axis=0, keepdims=True), 1e-6)
+    norms = np.linalg.norm(xyz, axis=1, keepdims=True)
+    # Push any point very near origin softly outward along its principal direction before normalizing
+    near_zero = norms[:, 0] < 1e-4
+    if np.any(near_zero):
+        xyz[near_zero] = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        norms = np.linalg.norm(xyz, axis=1, keepdims=True)
+    return (xyz / norms).astype(np.float32)
+
+
+def _project_512d_path_to_sphere(
+    traj_512: torch.Tensor, z_gallery: torch.Tensor, xyz_gallery: torch.Tensor, temp: float = 0.08
+) -> list[list[list[float]]]:
+    """Project real 512-d particle trajectories (T, S, d) onto S^2 via normalized k-NN barycentric weights."""
+    T, S, d = traj_512.shape
+    z_flat = F.normalize(traj_512.reshape(T * S, d).float(), dim=-1)
+    sim = z_flat @ z_gallery.float().T
+    top_v, top_i = sim.topk(12, dim=-1)
+    w = F.softmax(top_v / temp, dim=-1)
+    xyz_top = xyz_gallery[top_i]  # (T*S, 12, 3)
+    xyz_proj = F.normalize((w.unsqueeze(-1) * xyz_top).sum(dim=1), dim=-1).reshape(T, S, 3).cpu().numpy()
+    return [[[round(float(x), 3), round(float(y), 3), round(float(z), 3)] for x, y, z in xyz_proj[t]] for t in range(T)]
+
+
 def _project_512d_path_to_2d(
     traj_512: torch.Tensor, z_gallery: torch.Tensor, xy_gallery: torch.Tensor, temp: float = 0.08
 ) -> list[list[list[float]]]:
@@ -80,7 +125,7 @@ def _project_512d_path_to_2d(
     w = F.softmax(top_v / temp, dim=-1)  # (T*S, 12)
     xy_top = xy_gallery[top_i]  # (T*S, 12, 2)
     xy_proj = (w.unsqueeze(-1) * xy_top).sum(dim=1).reshape(T, S, 2).cpu().numpy()
-    return [[[round(float(x), 4), round(float(y), 4)] for x, y in xy_proj[t]] for t in range(T)]
+    return [[[round(float(x), 3), round(float(y), 3)] for x, y in xy_proj[t]] for t in range(T)]
 
 
 def record_512d_trajectory(
@@ -373,8 +418,11 @@ def main():
             # Exact 512-d energy matrix E_theta(z_i, z_q): (N, Q_atomic)
             E_mat = eh.energy_matrix(zi, zt).cpu().numpy()
 
-        xy = _compute_2d_layout(zi.cpu().numpy(), seed=17)
+        zi_np = zi.cpu().numpy()
+        xy = _compute_2d_layout(zi_np, seed=17)
         xy_t = torch.tensor(xy, dtype=torch.float32, device=device)
+        xyz = _compute_sphere_layout(zi_np, seed=17)
+        xyz_t = torch.tensor(xyz, dtype=torch.float32, device=device)
 
         with torch.inference_mode(False):
             zi_g = zi.detach().clone()
@@ -432,12 +480,14 @@ def main():
                 z_end = traj_512[-1]  # (16, d)
                 nn_idx = (z_end @ zi_g.T).topk(24, dim=-1).indices.cpu().tolist()
                 xy_path = _project_512d_path_to_2d(traj_512, zi_g, xy_t)
-                pr_tr[ok] = {"xy": xy_path, "energy": e_curve, "nn": nn_idx}
+                xyz_path = _project_512d_path_to_sphere(traj_512, zi_g, xyz_t)
+                pr_tr[ok] = {"xy": xy_path, "xyz": xyz_path, "energy": e_curve, "nn": nn_idx}
             gpu_trajs[pr["id"]] = pr_tr
 
         models_out[mkey] = {
             "label": mlabel,
             "xy": [[round(float(x), 3), round(float(y), 3)] for x, y in xy],
+            "xyz": [[round(float(x), 3), round(float(y), 3), round(float(z), 3)] for x, y, z in xyz],
             "atomic_energies": {
                 atomic_queries[j]["id"]: [round(float(E_mat[i, j]), 3) for i in range(N)]
                 for j in range(len(atomic_queries))

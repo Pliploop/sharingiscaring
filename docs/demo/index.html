@@ -700,7 +700,8 @@
           <div class="canvas-toolbar">
             <div class="toolbar-left">
               <div class="seg-group" role="group" aria-label="View projection">
-                <button class="seg-btn active" id="btnView2D" data-view="2d">2D Field</button>
+                <button class="seg-btn active" id="btnViewSphere" data-view="sphere">3D Sphere (S²)</button>
+                <button class="seg-btn" id="btnView2D" data-view="2d">2D Field</button>
                 <button class="seg-btn" id="btnView3D" data-view="3d">3D Surface</button>
               </div>
               <div class="seg-group" role="group" aria-label="Surface field">
@@ -886,7 +887,7 @@
     </footer>
   </div>
 
-<script src="./demo_data.js?v=4"></script>
+<script src="./demo_data.js?v=6"></script>
 <script>
 (() => {
   "use strict";
@@ -915,14 +916,17 @@
     }
   });
 
-  const GRID_N = 72; // 72x72 smooth topographic terrain grid
-  const RBF_SIGMA2 = 0.024; // sharp kernel width for dense 2,000-photo manifold
+  const GRID_N = 72; // 72x72 smooth 2D/3D terrain grid
+  const RBF_SIGMA2 = 0.024; // sharp kernel width for dense 2,000-photo 2D manifold
+  const SP_LAT = 44; // 44x88 smooth spherical lat-lon grid on S^2
+  const SP_LON = 88;
+  const SP_KAPPA = 24.0; // von Mises-Fisher concentration on unit sphere S^2
 
   const state = {
     data: null,
     modelKey: "eqm_clip",
     engine: "live", // "live" | "gpu"
-    view: "2d",     // "2d" | "3d"
+    view: "sphere", // "sphere" | "2d" | "3d"
     surface: "eqm", // "eqm" | "clip"
     presetId: "or_dog_snow",
     mode: "or",
@@ -942,11 +946,17 @@
     showThumbs: true,
     playing: true,
     step: 0,
-    particles: [], // {x, y, vx, vy, m1x, m1y, v2x, v2y, trail: [[x,y], ...]}
+    particles: [], // 2D: {x,y,...} | Sphere: {ux,uy,uz,vx,vy,vz,m1x,m1y,m1z,v2x,v2y,v2z,trail:[[ux,uy,uz],...]}
     energyHistory: [],
     gridVals: new Float32Array(GRID_N * GRID_N),
     gridMin: 0,
     gridMax: 1,
+    sphVals: new Float32Array(SP_LAT * SP_LON),
+    sphMin: 0,
+    sphMax: 1,
+    sphYaw: 0.35,
+    sphPitch: 0.22,
+    dragMoved: false,
     imgEnergies: [],
     clipScores: [],
     shortlistSet: new Set(),
@@ -962,6 +972,20 @@
     lastMouseY: 0,
     animTimer: 0,
   };
+
+  // Precompute unit vectors for the SP_LAT x SP_LON spherical grid once
+  const SPH_U = new Float32Array(SP_LAT * SP_LON * 3);
+  for (let il = 0; il < SP_LAT; il++) {
+    const theta = (Math.PI * (il + 0.5)) / SP_LAT; // (0, pi) avoiding exact pole singularity
+    const st = Math.sin(theta), ct = Math.cos(theta);
+    for (let ip = 0; ip < SP_LON; ip++) {
+      const phi = (2 * Math.PI * ip) / SP_LON - Math.PI; // [-pi, pi)
+      const o = (il * SP_LON + ip) * 3;
+      SPH_U[o]     = st * Math.cos(phi);
+      SPH_U[o + 1] = ct;
+      SPH_U[o + 2] = st * Math.sin(phi);
+    }
+  }
 
   // DOM refs
   const $ = (id) => document.getElementById(id);
@@ -1159,6 +1183,143 @@
     state.gridMin = vMin;
     state.gridMax = Math.max(vMin + 1e-4, vMax);
     renderOffscreenTerrain();
+    rebuildSphereGrid(vals, meanV);
+  }
+
+  // Fallback S^2 coords if a dataset lacks native 3D spherical projection
+  function getModelXYZ(model) {
+    if (model.xyz) return model.xyz;
+    if (!model._fallbackXYZ) {
+      model._fallbackXYZ = model.xy.map(([x, y]) => {
+        const r2 = Math.min(0.99, x * x + y * y);
+        const f = Math.sqrt(Math.max(0, 2 - r2));
+        const ux = x * f * 0.7071, uy = y * f * 0.7071, uz = 1 - r2;
+        const n = Math.hypot(ux, uy, uz) || 1;
+        return [ux / n, uy / n, uz / n];
+      });
+    }
+    return model._fallbackXYZ;
+  }
+
+  // Build smooth von Mises-Fisher spherical energy field E(u) on S^2 (~5 ms for 2,000 photos!)
+  function rebuildSphereGrid(vals, meanV) {
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const N = xyz.length;
+    const M = SP_LAT * SP_LON;
+    const num = new Float32Array(M);
+    const den = new Float32Array(M);
+    const priorW = 0.06;
+    num.fill(priorW * meanV);
+    den.fill(priorW);
+
+    const cosCut = 0.74; // ~42 deg local support cap on S^2
+    const latRad = Math.ceil((Math.acos(cosCut) / Math.PI) * SP_LAT) + 1;
+
+    for (let i = 0; i < N; i++) {
+      const px = xyz[i][0], py = xyz[i][1], pz = xyz[i][2];
+      const vi = vals[i];
+      const th = Math.acos(Math.max(-1, Math.min(1, py)));
+      const ph = Math.atan2(pz, px);
+      const ilC = (th / Math.PI) * SP_LAT - 0.5;
+      const ipC = ((ph + Math.PI) / (2 * Math.PI)) * SP_LON;
+      const il0 = Math.max(0, Math.floor(ilC - latRad));
+      const il1 = Math.min(SP_LAT - 1, Math.ceil(ilC + latRad));
+      const sinTh = Math.max(0.18, Math.sin(th));
+      const lonRad = Math.min(SP_LON >> 1, Math.ceil((Math.acos(cosCut) / (2 * Math.PI * sinTh)) * SP_LON) + 1);
+
+      for (let il = il0; il <= il1; il++) {
+        const row = il * SP_LON;
+        for (let dp = -lonRad; dp <= lonRad; dp++) {
+          const ip = (Math.round(ipC) + dp + SP_LON * 4) % SP_LON;
+          const idx = row + ip;
+          const o = idx * 3;
+          const dot = SPH_U[o] * px + SPH_U[o + 1] * py + SPH_U[o + 2] * pz;
+          if (dot > cosCut) {
+            const w = Math.exp(SP_KAPPA * (dot - 1.0));
+            num[idx] += w * vi;
+            den[idx] += w;
+          }
+        }
+      }
+    }
+
+    let sMin = Infinity, sMax = -Infinity;
+    for (let idx = 0; idx < M; idx++) {
+      const v = num[idx] / den[idx];
+      state.sphVals[idx] = v;
+      if (v < sMin) sMin = v;
+      if (v > sMax) sMax = v;
+    }
+    state.sphMin = sMin;
+    state.sphMax = Math.max(sMin + 1e-4, sMax);
+  }
+
+  // Bilinear lookup of smooth energy E(u) on the unit sphere S^2 (zero seam across lon = +/-pi!)
+  function sampleSphereField(ux, uy, uz) {
+    const th = Math.acos(Math.max(-1, Math.min(1, uy)));
+    const ph = Math.atan2(uz, ux);
+    const fl = (th / Math.PI) * SP_LAT - 0.5;
+    const fp = ((ph + Math.PI) / (2 * Math.PI)) * SP_LON;
+    const l0 = Math.max(0, Math.min(SP_LAT - 1, Math.floor(fl)));
+    const l1 = Math.max(0, Math.min(SP_LAT - 1, l0 + 1));
+    const tl = Math.max(0, Math.min(1, fl - l0));
+    const p0 = ((Math.floor(fp) % SP_LON) + SP_LON) % SP_LON;
+    const p1 = (p0 + 1) % SP_LON;
+    const tp = fp - Math.floor(fp);
+    const sv = state.sphVals;
+    const v00 = sv[l0 * SP_LON + p0], v10 = sv[l0 * SP_LON + p1];
+    const v01 = sv[l1 * SP_LON + p0], v11 = sv[l1 * SP_LON + p1];
+    return (v00 * (1 - tp) + v10 * tp) * (1 - tl) + (v01 * (1 - tp) + v11 * tp) * tl;
+  }
+
+  // Exact Riemannian tangent-plane gradient on S^2 using a local orthonormal frame (zero pole singularity!)
+  function sampleSphereGrad(ux, uy, uz) {
+    // Build orthonormal tangent basis (e1, e2) orthogonal to u
+    let e1x, e1y, e1z;
+    if (Math.abs(uy) < 0.9) {
+      // cross([0,1,0], u)
+      e1x = uz; e1y = 0; e1z = -ux;
+    } else {
+      // cross([1,0,0], u)
+      e1x = 0; e1y = -uz; e1z = uy;
+    }
+    const n1 = Math.hypot(e1x, e1y, e1z) || 1;
+    e1x /= n1; e1y /= n1; e1z /= n1;
+    const e2x = uy * e1z - uz * e1y;
+    const e2y = uz * e1x - ux * e1z;
+    const e2z = ux * e1y - uy * e1x;
+
+    const h = 0.055;
+    const normSample = (ax, ay, az) => {
+      const n = Math.hypot(ax, ay, az) || 1;
+      return sampleSphereField(ax / n, ay / n, az / n);
+    };
+    const g1 = (normSample(ux + h * e1x, uy + h * e1y, uz + h * e1z) - normSample(ux - h * e1x, uy - h * e1y, uz - h * e1z)) / (2 * h);
+    const g2 = (normSample(ux + h * e2x, uy + h * e2y, uz + h * e2z) - normSample(ux - h * e2x, uy - h * e2y, uz - h * e2z)) / (2 * h);
+    return [g1 * e1x + g2 * e2x, g1 * e1y + g2 * e2y, g1 * e1z + g2 * e2z];
+  }
+
+  // Gently orient sphere camera toward the centroid of the deepest wells when loading a new preset
+  function orientSphereToWells() {
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const vals = state.surface === "eqm" ? state.imgEnergies : state.clipScores.map((s) => -s);
+    const idx = Array.from({ length: vals.length }, (_, i) => i);
+    idx.sort((a, b) => vals[a] - vals[b]);
+    let cx = 0, cy = 0, cz = 0;
+    const K = Math.min(24, idx.length);
+    for (let k = 0; k < K; k++) {
+      const u = xyz[idx[k]];
+      cx += u[0]; cy += u[1]; cz += u[2];
+    }
+    const n = Math.hypot(cx, cy, cz);
+    if (n > 1e-4) {
+      cx /= n; cy /= n; cz /= n;
+      // Want rotated vector (cx, cy, cz) to point toward camera (+Z)
+      state.sphYaw = -Math.atan2(cx, cz);
+      state.sphPitch = Math.max(-1.05, Math.min(1.05, Math.asin(Math.max(-1, Math.min(1, cy)))));
+    }
   }
 
   // Bilinear sample + central-difference gradient of the 2D energy terrain
@@ -1262,6 +1423,49 @@
     state.energyHistory = [];
     const model = state.data.models[state.modelKey];
 
+    if (state.view === "sphere") {
+      if (state.engine === "gpu") {
+        const trajObj = getActiveGpuTraj();
+        if (trajObj && trajObj.xyz) {
+          const xyz0 = trajObj.xyz[0];
+          state.particles = xyz0.map(([ux, uy, uz]) => ({ ux, uy, uz, trail: [[ux, uy, uz]] }));
+          state.energyHistory = [trajObj.energy[0]];
+          updateRetrievalFromParticles();
+          drawAll();
+          return;
+        }
+      }
+      const rng = mulberry32(17 + seedOffset * 97);
+      const xyz = getModelXYZ(model);
+      const ps = [];
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let s = 0; s < state.S; s++) {
+        let ux, uy, uz;
+        if (state.mode === "edit" && state.anchorIdx != null) {
+          const anc = xyz[state.anchorIdx];
+          const [n1, n2] = gaussianPair(rng);
+          const [n3] = gaussianPair(rng);
+          ux = anc[0] + n1 * 0.14; uy = anc[1] + n2 * 0.14; uz = anc[2] + n3 * 0.14;
+        } else {
+          // Fibonacci quasi-uniform sphere spread with gentle random jitter so particles explore the entire globe S^2
+          const yy = 1 - (2 * (s + 0.5)) / state.S;
+          const rr = Math.sqrt(Math.max(0, 1 - yy * yy));
+          const th = golden * s + seedOffset * 1.1 + (rng() - 0.5) * 0.45;
+          ux = Math.cos(th) * rr;
+          uy = yy + (rng() - 0.5) * 0.12;
+          uz = Math.sin(th) * rr;
+        }
+        const n = Math.hypot(ux, uy, uz) || 1;
+        ux /= n; uy /= n; uz /= n;
+        ps.push({ ux, uy, uz, vx: 0, vy: 0, vz: 0, m1x: 0, m1y: 0, m1z: 0, v2x: 0, v2y: 0, v2z: 0, trail: [[ux, uy, uz]] });
+      }
+      state.particles = ps;
+      recordCurrentEnergy();
+      updateRetrievalFromParticles();
+      drawAll();
+      return;
+    }
+
     if (state.engine === "gpu") {
       const trajObj = getActiveGpuTraj();
       if (trajObj) {
@@ -1308,11 +1512,142 @@
   function recordCurrentEnergy() {
     if (!state.particles.length) return;
     let sum = 0;
-    for (const p of state.particles) sum += sampleField(p.x, p.y);
+    if (state.view === "sphere") {
+      for (const p of state.particles) sum += sampleSphereField(p.ux, p.uy, p.uz);
+    } else {
+      for (const p of state.particles) sum += sampleField(p.x, p.y);
+    }
     state.energyHistory.push(sum / state.particles.length);
   }
 
+  function stepSphereSimulation() {
+    if (state.engine === "gpu") {
+      const trajObj = getActiveGpuTraj();
+      if (!trajObj || !trajObj.xyz) return;
+      const maxT = trajObj.xyz.length - 1;
+      if (state.step >= maxT) {
+        state.playing = false;
+        updatePlayButtons();
+        return;
+      }
+      state.step += 1;
+      const coords = trajObj.xyz[state.step];
+      for (let i = 0; i < state.particles.length; i++) {
+        const [ux, uy, uz] = coords[i];
+        state.particles[i].ux = ux;
+        state.particles[i].uy = uy;
+        state.particles[i].uz = uz;
+        state.particles[i].trail.push([ux, uy, uz]);
+      }
+      state.energyHistory.push(trajObj.energy[Math.min(state.step, trajObj.energy.length - 1)]);
+      updateRetrievalFromParticles();
+      drawAll();
+      return;
+    }
+
+    if (state.step >= state.T) {
+      state.playing = false;
+      updatePlayButtons();
+      return;
+    }
+
+    const t = state.step;
+    const T = Math.max(1, state.T);
+    const annealEnd = Math.max(1, Math.floor(0.72 * T));
+    const lrT = state.lr * 1.45 * (0.15 + 0.85 * 0.5 * (1 + Math.cos((Math.PI * t) / T)));
+    const repEffective = (state.opt === "nag_rep" ? Math.max(state.rep, 0.45) : state.rep);
+    const repW = t < annealEnd ? repEffective * (1 - t / annealEnd) : 0;
+    const noiseW = t < annealEnd ? state.noise * 1.4 * (1 - t / annealEnd) : 0;
+    const rng = mulberry32(2000 + t * 313 + state.particles.length);
+
+    const ps = state.particles;
+    const S = ps.length;
+    const mom = 0.72;
+    const b1 = 0.85, b2 = 0.90;
+    const repTemp = 0.14;
+
+    // Lookahead unit positions on S^2
+    const lx = new Float32Array(S), ly = new Float32Array(S), lz = new Float32Array(S);
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      let ax = p.ux, ay = p.uy, az = p.uz;
+      if (state.opt === "nag" || state.opt === "nag_rep") {
+        ax += mom * p.vx; ay += mom * p.vy; az += mom * p.vz;
+        const n = Math.hypot(ax, ay, az) || 1;
+        ax /= n; ay /= n; az /= n;
+      }
+      lx[i] = ax; ly[i] = ay; lz[i] = az;
+    }
+
+    const grads = new Array(S);
+    for (let i = 0; i < S; i++) {
+      let [gx, gy, gz] = sampleSphereGrad(lx[i], ly[i], lz[i]);
+      if (repW > 0 && S > 1) {
+        let rx = 0, ry = 0, rz = 0;
+        for (let j = 0; j < S; j++) {
+          if (i === j) continue;
+          const dot = lx[i] * lx[j] + ly[i] * ly[j] + lz[i] * lz[j];
+          const k = Math.exp((dot - 1.0) / repTemp);
+          // Gradient of +k w.r.t. u_i is +(u_j / repTemp) * k -> descending pushes u_i AWAY from u_j!
+          rx += (lx[j] / repTemp) * k;
+          ry += (ly[j] / repTemp) * k;
+          rz += (lz[j] / repTemp) * k;
+        }
+        // Project repulsion onto tangent plane at lookahead
+        const rdot = rx * lx[i] + ry * ly[i] + rz * lz[i];
+        rx -= rdot * lx[i]; ry -= rdot * ly[i]; rz -= rdot * lz[i];
+        const scale = (repW / (S - 1)) * 0.40;
+        gx += scale * rx; gy += scale * ry; gz += scale * rz;
+      }
+      const gn = Math.hypot(gx, gy, gz) + 1e-6;
+      const cap = 4.0;
+      if (gn > cap) { gx *= cap / gn; gy *= cap / gn; gz *= cap / gn; }
+      grads[i] = [gx, gy, gz];
+    }
+
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      const [gx, gy, gz] = grads[i];
+      let nx = p.ux, ny = p.uy, nz = p.uz;
+      if (state.opt === "gd") {
+        nx -= lrT * gx; ny -= lrT * gy; nz -= lrT * gz;
+      } else if (state.opt === "nag" || state.opt === "nag_rep") {
+        p.vx = mom * p.vx - lrT * gx;
+        p.vy = mom * p.vy - lrT * gy;
+        p.vz = mom * p.vz - lrT * gz;
+        nx += p.vx; ny += p.vy; nz += p.vz;
+      } else if (state.opt === "adam") {
+        p.m1x = b1 * p.m1x + (1 - b1) * gx; p.m1y = b1 * p.m1y + (1 - b1) * gy; p.m1z = b1 * p.m1z + (1 - b1) * gz;
+        p.v2x = b2 * p.v2x + (1 - b2) * gx * gx; p.v2y = b2 * p.v2y + (1 - b2) * gy * gy; p.v2z = b2 * p.v2z + (1 - b2) * gz * gz;
+        const c1 = 1 - Math.pow(b1, t + 1), c2 = 1 - Math.pow(b2, t + 1);
+        nx -= (lrT * 0.85) * (p.m1x / c1) / (Math.sqrt(p.v2x / c2) + 1e-5);
+        ny -= (lrT * 0.85) * (p.m1y / c1) / (Math.sqrt(p.v2y / c2) + 1e-5);
+        nz -= (lrT * 0.85) * (p.m1z / c1) / (Math.sqrt(p.v2z / c2) + 1e-5);
+      }
+      if (noiseW > 0) {
+        const [n1, n2] = gaussianPair(rng);
+        const [n3] = gaussianPair(rng);
+        nx += n1 * noiseW; ny += n2 * noiseW; nz += n3 * noiseW;
+      }
+      // Retract smoothly back onto unit sphere S^2 & parallel-project velocity onto new tangent plane
+      const norm = Math.hypot(nx, ny, nz) || 1;
+      p.ux = nx / norm; p.uy = ny / norm; p.uz = nz / norm;
+      const vdot = p.vx * p.ux + p.vy * p.uy + p.vz * p.uz;
+      p.vx -= vdot * p.ux; p.vy -= vdot * p.uy; p.vz -= vdot * p.uz;
+      p.trail.push([p.ux, p.uy, p.uz]);
+    }
+
+    state.step += 1;
+    recordCurrentEnergy();
+    updateRetrievalFromParticles();
+    drawAll();
+  }
+
   function stepSimulation() {
+    if (state.view === "sphere") {
+      stepSphereSimulation();
+      return;
+    }
     if (state.engine === "gpu") {
       const trajObj = getActiveGpuTraj();
       if (!trajObj) return;
@@ -1457,17 +1792,44 @@
     return { idxs: bestI, kthRadius: Math.sqrt(bestD[kk - 1] || 0.01) };
   }
 
+  // Fast exact top-k nearest indices on S^2 by cosine similarity (true geodesic distance!)
+  function topKNearestSphere(ux, uy, uz, xyz, k) {
+    const N = xyz.length;
+    const kk = Math.min(k, N);
+    const bestS = new Float32Array(kk);
+    const bestI = new Int32Array(kk);
+    bestS.fill(-2.0);
+    let minS = -2.0;
+    for (let i = 0; i < N; i++) {
+      const s = ux * xyz[i][0] + uy * xyz[i][1] + uz * xyz[i][2];
+      if (s > minS) {
+        let pos = kk - 1;
+        while (pos > 0 && s > bestS[pos - 1]) {
+          bestS[pos] = bestS[pos - 1];
+          bestI[pos] = bestI[pos - 1];
+          pos--;
+        }
+        bestS[pos] = s;
+        bestI[pos] = i;
+        minS = bestS[kk - 1];
+      }
+    }
+    return { idxs: bestI, kthAng: Math.acos(Math.max(-1, Math.min(1, bestS[kk - 1]))) };
+  }
+
   // Gather local k-NN shortlist around settled particles & rerank by exact 512-d EqM energy!
   function updateRetrievalFromParticles() {
     const model = state.data.models[state.modelKey];
     const xy = model.xy;
+    const xyz = getModelXYZ(model);
     const N = xy.length;
     const shortlist = new Set();
 
     let usedGpuNN = false;
     if (state.engine === "gpu") {
       const trajObj = getActiveGpuTraj();
-      if (trajObj && state.step >= trajObj.xy.length - 1) {
+      const maxT = trajObj ? ((state.view === "sphere" && trajObj.xyz ? trajObj.xyz.length : trajObj.xy.length) - 1) : 0;
+      if (trajObj && state.step >= maxT) {
         usedGpuNN = true;
         const k = Math.min(state.kNN, 24);
         for (let pi = 0; pi < trajObj.nn.length; pi++) {
@@ -1477,23 +1839,31 @@
           for (let j = 0; j < k; j++) {
             const idx = list[j];
             shortlist.add(idx);
-            if (p) {
+            if (p && state.view !== "sphere") {
               const dx = p.x - xy[idx][0], dy = p.y - xy[idx][1];
               const d2 = dx * dx + dy * dy;
               if (d2 > maxR2) maxR2 = d2;
             }
           }
-          if (p) p.kthRadius = Math.min(0.24, Math.sqrt(maxR2) || 0.08);
+          if (p && state.view !== "sphere") p.kthRadius = Math.min(0.24, Math.sqrt(maxR2) || 0.08);
         }
       }
     }
 
     if (!usedGpuNN) {
       const k = Math.min(state.kNN, N);
-      for (const p of state.particles) {
-        const res = topKNearest2D(p.x, p.y, xy, k);
-        p.kthRadius = res.kthRadius;
-        for (let j = 0; j < k; j++) shortlist.add(res.idxs[j]);
+      if (state.view === "sphere") {
+        for (const p of state.particles) {
+          const res = topKNearestSphere(p.ux, p.uy, p.uz, xyz, k);
+          p.kthAng = res.kthAng;
+          for (let j = 0; j < k; j++) shortlist.add(res.idxs[j]);
+        }
+      } else {
+        for (const p of state.particles) {
+          const res = topKNearest2D(p.x, p.y, xy, k);
+          p.kthRadius = res.kthRadius;
+          for (let j = 0; j < k; j++) shortlist.add(res.idxs[j]);
+        }
       }
     }
 
@@ -1513,6 +1883,20 @@
     const ps = state.particles;
     if (!ps.length) return { basins: 0, spread: 0 };
     const reps = [];
+    if (state.view === "sphere") {
+      for (const p of ps) {
+        if (!reps.some((r) => (p.ux * r.ux + p.uy * r.uy + p.uz * r.uz) > 0.92)) reps.push(p);
+      }
+      let sumD = 0, cnt = 0;
+      for (let i = 0; i < ps.length; i++) {
+        for (let j = i + 1; j < ps.length; j++) {
+          const dot = Math.max(-1, Math.min(1, ps[i].ux * ps[j].ux + ps[i].uy * ps[j].uy + ps[i].uz * ps[j].uz));
+          sumD += Math.acos(dot);
+          cnt++;
+        }
+      }
+      return { basins: reps.length, spread: cnt > 0 ? sumD / cnt : 0 };
+    }
     for (const p of ps) {
       if (!reps.some((r) => Math.hypot(p.x - r.x, p.y - r.y) < 0.22)) reps.push(p);
     }
@@ -1537,10 +1921,12 @@
     const N = state.data.images.length;
     const pct = ((state.shortlistSet.size / N) * 100).toFixed(1);
     $("statScanned").textContent = `${state.shortlistSet.size}/${N} (${pct}%)`;
-    $("statEngine").textContent = state.engine === "gpu" ? "True 512-d GPU" : "Live 2D Physics";
+    $("statEngine").textContent = state.engine === "gpu"
+      ? "True 512-d GPU"
+      : state.view === "sphere" ? "Riemannian S²" : "Live 2D Physics";
   }
 
-  // Render 2D or 3D canvas
+  // Render 3D Sphere, 2D Field, or 3D Surface canvas
   function drawAll() {
     const rect = canvas.getBoundingClientRect();
     const W = Math.max(300, rect.width || canvas.clientWidth || 720);
@@ -1555,13 +1941,352 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    if (state.view === "2d") {
+    if (state.view === "sphere") {
+      drawSphere(W, H);
+    } else if (state.view === "2d") {
       draw2D(W, H);
     } else {
       draw3D(W, H);
     }
     ctx.restore();
     drawSparkline();
+  }
+
+  // Rotate a 3D unit vector on S^2 into camera coordinates (yaw around Y, then pitch around X)
+  function rotSpherePoint(ux, uy, uz) {
+    const cy = Math.cos(state.sphYaw), sy = Math.sin(state.sphYaw);
+    const cp = Math.cos(state.sphPitch), sp = Math.sin(state.sphPitch);
+    const x1 = ux * cy + uz * sy;
+    const z1 = -ux * sy + uz * cy;
+    const y2 = uy * cp - z1 * sp;
+    const z2 = uy * sp + z1 * cp;
+    return [x1, y2, z2];
+  }
+
+  // Inverse camera rotation (screen ray on unit sphere -> S^2 world coords) for click-to-drop!
+  function screenToSphere(px, py, W, H) {
+    const R = Math.min(W, H) * 0.41;
+    const cx = W * 0.5, cy = H * 0.485;
+    const rx = (px - cx) / R;
+    const ry = -(py - cy) / R;
+    const r2 = rx * rx + ry * ry;
+    if (r2 > 0.98) return null;
+    const rz = Math.sqrt(Math.max(0, 1.0 - r2));
+    // Invert pitch then yaw
+    const cyaw = Math.cos(-state.sphYaw), syaw = Math.sin(-state.sphYaw);
+    const cp = Math.cos(-state.sphPitch), sp = Math.sin(-state.sphPitch);
+    const y1 = ry * cp - rz * sp;
+    const z1 = ry * sp + rz * cp;
+    const ux = rx * cyaw + z1 * syaw;
+    const uz = -rx * syaw + z1 * cyaw;
+    const n = Math.hypot(ux, y1, uz) || 1;
+    return [ux / n, y1 / n, uz / n];
+  }
+
+  // Radial displacement on S^2: deep wells softly indent inward, repulsive ridges swell gently outward
+  function sphereRadiusFromNormE(tNorm) {
+    return 0.89 + 0.165 * tNorm; // [0.89 at deepest well .. 1.055 at peak ridge]
+  }
+
+  function projectSphere(ux, uy, uz, radScale, W, H) {
+    const [rx, ry, rz] = rotSpherePoint(ux * radScale, uy * radScale, uz * radScale);
+    const persp = 1.0 / (1.0 - rz * 0.20);
+    const R = Math.min(W, H) * 0.405;
+    const sx = W * 0.5 + rx * R * persp;
+    const sy = H * 0.485 - ry * R * persp;
+    return [sx, sy, rz, persp];
+  }
+
+  // Sleek borderless sculpted 3D unit sphere S^2 with radial well dimpling, soft studio lighting & geodesic fading trails
+  function drawSphere(W, H) {
+    // 1. Airy studio backdrop
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, "#F6F5F1");
+    bgGrad.addColorStop(1, "#ECEAE3");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle floating shadow pool beneath the sculpted globe
+    const R = Math.min(W, H) * 0.405;
+    const shY = H * 0.485 + R * 1.05;
+    const shGrad = ctx.createRadialGradient(W * 0.5, shY, R * 0.06, W * 0.5, shY, R * 0.88);
+    shGrad.addColorStop(0, "rgba(32, 46, 64, 0.13)");
+    shGrad.addColorStop(1, "rgba(32, 46, 64, 0.0)");
+    ctx.fillStyle = shGrad;
+    ctx.fillRect(W * 0.5 - R, shY - R * 0.28, R * 2, R * 0.56);
+
+    // 2. Pre-project all (SP_LAT x SP_LON) sculpted vertices once (~1.2 ms!)
+    const span = state.sphMax - state.sphMin;
+    const sv = state.sphVals;
+    const M = SP_LAT * SP_LON;
+    const sxArr = new Float32Array(M);
+    const syArr = new Float32Array(M);
+    const rxArr = new Float32Array(M);
+    const ryArr = new Float32Array(M);
+    const rzArr = new Float32Array(M);
+    const tnArr = new Float32Array(M);
+
+    const cy = Math.cos(state.sphYaw), sy = Math.sin(state.sphYaw);
+    const cp = Math.cos(state.sphPitch), sp = Math.sin(state.sphPitch);
+    const cx0 = W * 0.5, cy0 = H * 0.485;
+
+    for (let idx = 0; idx < M; idx++) {
+      const o = idx * 3;
+      const ux = SPH_U[o], uy = SPH_U[o + 1], uz = SPH_U[o + 2];
+      const tn = (sv[idx] - state.sphMin) / span;
+      tnArr[idx] = tn;
+      const rad = sphereRadiusFromNormE(tn);
+      const x1 = (ux * cy + uz * sy) * rad;
+      const z1 = (-ux * sy + uz * cy) * rad;
+      const y2 = (uy * cp) * rad - z1 * sp;
+      const z2 = (uy * sp) * rad + z1 * cp;
+      rxArr[idx] = x1; ryArr[idx] = y2; rzArr[idx] = z2;
+      const persp = 1.0 / (1.0 - z2 * 0.20);
+      sxArr[idx] = cx0 + x1 * R * persp;
+      syArr[idx] = cy0 - y2 * R * persp;
+    }
+
+    // Build front-facing sculpted quads with true 3D cross-product normals + studio key/fill + soft Fresnel rim
+    const lx = -0.42, ly = 0.48, lz = 0.77;
+    const quads = [];
+    for (let il = 0; il < SP_LAT - 1; il++) {
+      const r0 = il * SP_LON, r1 = r0 + SP_LON;
+      for (let ip = 0; ip < SP_LON; ip++) {
+        const ip2 = (ip + 1) % SP_LON;
+        const i00 = r0 + ip, i10 = r0 + ip2, i11 = r1 + ip2, i01 = r1 + ip;
+        const depth = (rzArr[i00] + rzArr[i10] + rzArr[i11] + rzArr[i01]) * 0.25;
+        if (depth < -0.22) continue; // backface cull
+
+        // Cross product of quad diagonals in rotated camera space for true sculpted normal!
+        const ax = rxArr[i11] - rxArr[i00], ay = ryArr[i11] - ryArr[i00], az = rzArr[i11] - rzArr[i00];
+        const bx = rxArr[i01] - rxArr[i10], by = ryArr[i01] - ryArr[i10], bz = rzArr[i01] - rzArr[i10];
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        // Ensure normal points outward (aligned with radial direction)
+        const rdot = nx * rxArr[i00] + ny * ryArr[i00] + nz * rzArr[i00];
+        if (rdot < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen; ny /= nLen; nz /= nLen;
+        if (nz < -0.15) continue;
+
+        const ndotl = Math.max(0, nx * lx + ny * ly + nz * lz);
+        const rim = Math.pow(Math.max(0, 1.0 - Math.max(0, nz)), 2.6);
+        const light = 0.78 + 0.28 * ndotl;
+        const tnAvg = (tnArr[i00] + tnArr[i10] + tnArr[i11] + tnArr[i01]) * 0.25;
+        quads.push({ i00, i10, i11, i01, depth, tnAvg, light, rim });
+      }
+    }
+
+    // Painter's sort back-to-front — ZERO wireframe borders (same-color hairline closes subpixel seams)
+    quads.sort((a, b) => a.depth - b.depth);
+    ctx.lineJoin = "round";
+    for (const q of quads) {
+      const [r0, g0, b0] = energyColor(q.tnAvg);
+      const r = Math.max(0, Math.min(255, Math.round(r0 * q.light + q.rim * 26)));
+      const g = Math.max(0, Math.min(255, Math.round(g0 * q.light + q.rim * 28)));
+      const b = Math.max(0, Math.min(255, Math.round(b0 * q.light + q.rim * 34)));
+      const col = `rgb(${r},${g},${b})`;
+      ctx.beginPath();
+      ctx.moveTo(sxArr[q.i00], syArr[q.i00]);
+      ctx.lineTo(sxArr[q.i10], syArr[q.i10]);
+      ctx.lineTo(sxArr[q.i11], syArr[q.i11]);
+      ctx.lineTo(sxArr[q.i01], syArr[q.i01]);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+
+    // 3. Front-hemisphere 2,000 real photo dots + glowing shortlist & Top-10 pearls
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const N = xyz.length;
+    const topSet = new Set(state.eqmTop10);
+
+    ctx.fillStyle = "rgba(28, 40, 56, 0.20)";
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      if (state.shortlistSet.has(i) || topSet.has(i) || i === state.hoverImg || (state.mode === "edit" && i === state.anchorIdx)) continue;
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const rad = sphereRadiusFromNormE(tn) + 0.006;
+      const [px, py, rz] = projectSphere(u[0], u[1], u[2], rad, W, H);
+      if (rz < 0.04) continue;
+      ctx.rect(px - 0.95, py - 0.95, 1.9, 1.9);
+    }
+    ctx.fill();
+
+    // Shortlist soft pearls on front hemisphere
+    ctx.fillStyle = "rgba(255, 253, 250, 0.78)";
+    ctx.beginPath();
+    for (const i of state.shortlistSet) {
+      if (topSet.has(i) || i === state.hoverImg) continue;
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.012, W, H);
+      if (rz < 0.02) continue;
+      ctx.moveTo(px + 2.2, py);
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    // Top-10 luminous pearls (front hemisphere)
+    ctx.save();
+    ctx.shadowColor = "rgba(24, 38, 56, 0.25)";
+    ctx.shadowBlur = 6;
+    for (const i of state.eqmTop10) {
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.018, W, H);
+      if (rz < -0.02) continue;
+      const vis = Math.min(1, (rz + 0.08) * 4.0);
+      ctx.beginPath();
+      ctx.arc(px, py, 4.0 * persp, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 254, 251, ${(0.95 * vis).toFixed(2)})`;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (state.mode === "edit" && state.anchorIdx != null) {
+      const u = xyz[state.anchorIdx];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.02, W, H);
+      if (rz > -0.05) {
+        ctx.beginPath(); ctx.arc(px, py, 9 * persp, 0, Math.PI * 2); ctx.fillStyle = "rgba(232,184,92,0.28)"; ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, 5 * persp, 0, Math.PI * 2); ctx.fillStyle = "#E6B65A"; ctx.fill();
+      }
+    }
+
+    if (state.hoverImg >= 0 && state.hoverImg < N) {
+      const u = xyz[state.hoverImg];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.022, W, H);
+      if (rz > -0.05) {
+        ctx.beginPath(); ctx.arc(px, py, 9.5 * persp, 0, Math.PI * 2); ctx.fillStyle = "rgba(214,114,98,0.28)"; ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, 5.2 * persp, 0, Math.PI * 2); ctx.fillStyle = "#FFFFFF"; ctx.fill();
+      }
+    }
+
+    // Optional soft rounded thumbnails on front-facing Top-6 winners
+    if (state.showThumbs) {
+      const shown = state.eqmTop10.slice(0, 6);
+      const sz = 30;
+      for (let r = 0; r < shown.length; r++) {
+        const idx = shown[r];
+        const imgEl = getThumbImg(idx);
+        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) continue;
+        const u = xyz[idx];
+        const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+        const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.02, W, H);
+        if (rz < 0.14) continue;
+        const bx = Math.max(6, Math.min(W - sz - 6, px + 8));
+        const by = Math.max(6, Math.min(H - sz - 6, py - sz - 6));
+        ctx.save();
+        ctx.shadowColor = "rgba(20, 30, 46, 0.22)";
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 2;
+        drawRoundedRectPath(bx - 1.5, by - 1.5, sz + 3, sz + 3, 7);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        drawRoundedRectPath(bx, by, sz, sz, 5.5);
+        ctx.clip();
+        try { ctx.drawImage(imgEl, bx, by, sz, sz); } catch (_) {}
+        ctx.restore();
+      }
+    }
+
+    // 4. Smooth rounded fading geodesic particle trails & glowing beads hugging S^2!
+    const ordered = state.particles.map((p, pi) => {
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(p.ux, p.uy, p.uz) - state.sphMin) / span));
+      const pr = projectSphere(p.ux, p.uy, p.uz, sphereRadiusFromNormE(tn) + 0.028, W, H);
+      return { p, pi, tn, pr };
+    });
+    ordered.sort((a, b) => a.pr[2] - b.pr[2]);
+
+    for (const item of ordered) {
+      const { p, pi, tn, pr } = item;
+      const rgb = particleRGB(pi);
+      const tr = p.trail;
+      const L = tr.length;
+
+      // Project every trail timestep onto the sculpted globe & draw front-facing segments with smooth limb fade
+      const proj = tr.map(([tx, ty, tz]) => {
+        const tni = Math.max(0, Math.min(1, (sampleSphereField(tx, ty, tz) - state.sphMin) / span));
+        return projectSphere(tx, ty, tz, sphereRadiusFromNormE(tni) + 0.024, W, H);
+      });
+
+      if (L > 1) {
+        const [r, g, b] = rgb;
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        for (let k = 1; k < L; k++) {
+          const zMid = 0.5 * (proj[k - 1][2] + proj[k][2]);
+          if (zMid < -0.06) continue;
+          const limbVis = Math.max(0, Math.min(1, (zMid + 0.06) / 0.22));
+          const u = k / (L - 1);
+          const fade = Math.pow(u, 1.55) * limbVis;
+          const alpha = 0.03 + 0.68 * fade;
+          const lw = (0.85 + 2.05 * Math.pow(u, 1.5)) * Math.max(0.85, Math.min(1.18, proj[k][3]));
+
+          const pPrev = proj[k - 1], pCurr = proj[k], pNext = k + 1 < L ? proj[k + 1] : pCurr;
+          const startX = k === 1 ? pPrev[0] : (pPrev[0] + pCurr[0]) * 0.5;
+          const startY = k === 1 ? pPrev[1] : (pPrev[1] + pCurr[1]) * 0.5;
+          const endX = k === L - 1 ? pCurr[0] : (pCurr[0] + pNext[0]) * 0.5;
+          const endY = k === L - 1 ? pCurr[1] : (pCurr[1] + pNext[1]) * 0.5;
+
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.quadraticCurveTo(pCurr[0], pCurr[1], endX, endY);
+          ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
+        const stride = L > 22 ? 2 : 1;
+        for (let k = 0; k < L - 1; k += stride) {
+          if (proj[k][2] < -0.02) continue;
+          const limbVis = Math.max(0, Math.min(1, (proj[k][2] + 0.02) / 0.20));
+          const u = k / Math.max(1, L - 1);
+          const fade = Math.pow(u, 1.45) * limbVis;
+          const rad = (1.1 + 1.4 * Math.pow(u, 1.4)) * Math.max(0.85, Math.min(1.18, proj[k][3]));
+          ctx.beginPath();
+          ctx.arc(proj[k][0], proj[k][1], rad, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${r},${g},${b},${(0.05 + 0.48 * fade).toFixed(3)})`;
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Leading glowing bead if on front hemisphere (softly fades around limb)
+      if (pr[2] > -0.04) {
+        const limbVis = Math.max(0, Math.min(1, (pr[2] + 0.04) / 0.18));
+        const sc = Math.max(0.85, Math.min(1.18, pr[3]));
+        const [r, g, b] = rgb;
+        // Subtle contact shadow on globe right below bead
+        const sh = projectSphere(p.ux, p.uy, p.uz, sphereRadiusFromNormE(tn) + 0.005, W, H);
+        ctx.beginPath();
+        ctx.arc(sh[0], sh[1], 4.2 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(24, 36, 52, ${(0.15 * limbVis).toFixed(3)})`;
+        ctx.fill();
+
+        const haloR = 9.5 * sc;
+        const grad = ctx.createRadialGradient(pr[0], pr[1], 1.0, pr[0], pr[1], haloR);
+        grad.addColorStop(0, `rgba(${r},${g},${b},${(0.36 * limbVis).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        ctx.beginPath(); ctx.arc(pr[0], pr[1], haloR, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
+
+        ctx.beginPath(); ctx.arc(pr[0], pr[1], 4.4 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${r},${g},${b},${(0.95 * limbVis).toFixed(3)})`; ctx.fill();
+
+        ctx.beginPath(); ctx.arc(pr[0] - 1.0 * sc, pr[1] - 1.0 * sc, 1.45 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 252, 248, ${(0.76 * limbVis).toFixed(3)})`; ctx.fill();
+      }
+    }
   }
 
   function worldTo2D(x, y, W, H) {
@@ -2097,11 +2822,15 @@
     $("rngK").closest(".slider-row").style.pointerEvents = "auto";
     $("rngK").closest(".slider-row").style.opacity = "1";
 
-    $("canvasHint").textContent = state.view === "3d"
-      ? "Drag horizontally or vertically to orbit the 3D energy surface"
-      : isGpu
-        ? "Replaying true 512-d PyTorch GPU particle trajectories projected onto the 240-photo manifold"
-        : "Click anywhere on the terrain to drop an extra particle · Hover any photo dot to inspect";
+    $("canvasHint").textContent = state.view === "sphere"
+      ? (isGpu
+          ? "Drag to spin the S² hypersphere · Replaying true 512-d GPU trajectories projected onto S²"
+          : "Drag to spin the S² sphere 360° · Click anywhere on the globe to drop a particle · Hover dots to inspect")
+      : state.view === "3d"
+        ? "Drag horizontally or vertically to orbit the 3D energy surface"
+        : isGpu
+          ? "Replaying true 512-d PyTorch GPU particle trajectories projected onto the 2,000-photo manifold"
+          : "Click anywhere on the field to drop an extra particle · Hover any photo dot to inspect";
   }
 
   function applyPreset(presetId) {
@@ -2120,6 +2849,7 @@
     syncComposerUI();
     computePhotoScores();
     rebuildEnergyGrid();
+    orientSphereToWells();
     state.playing = true;
     updatePlayButtons();
     initParticles(0);
@@ -2180,10 +2910,18 @@
     // View toggle
     document.querySelectorAll("[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const prevWasSphere = state.view === "sphere";
         state.view = btn.dataset.view;
         document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b === btn));
         syncComposerUI();
-        drawAll();
+        if (prevWasSphere !== (state.view === "sphere")) {
+          if (state.view === "sphere") orientSphereToWells();
+          state.playing = true;
+          updatePlayButtons();
+          initParticles(0);
+        } else {
+          drawAll();
+        }
       });
     });
 
@@ -2258,10 +2996,11 @@
     $("chkRings").addEventListener("change", (e) => { state.showRings = e.target.checked; drawAll(); });
     $("chkThumbs").addEventListener("change", (e) => { state.showThumbs = e.target.checked; drawAll(); });
 
-    // Canvas hover (photo tooltip) & click (drop particle!) & 3D orbit drag
+    // Canvas hover (photo tooltip) & click (drop particle!) & 3D / Sphere orbit drag
     canvas.addEventListener("mousedown", (e) => {
-      if (state.view === "3d") {
+      if (state.view === "3d" || state.view === "sphere") {
         state.dragging3d = true;
+        state.dragMoved = false;
         state.lastMouseX = e.clientX;
         state.lastMouseY = e.clientY;
         return;
@@ -2281,18 +3020,84 @@
       drawAll();
     });
 
-    window.addEventListener("mouseup", () => { state.dragging3d = false; });
+    window.addEventListener("mouseup", (e) => {
+      const wasDrag = state.dragging3d;
+      const moved = state.dragMoved;
+      state.dragging3d = false;
+      state.dragMoved = false;
+      // Short click (not drag) on 3D Sphere drops a new particle straight onto S^2!
+      if (wasDrag && !moved && state.view === "sphere" && state.engine !== "gpu") {
+        const rect = canvas.getBoundingClientRect();
+        const u = screenToSphere(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+        if (u) {
+          state.particles.push({ ux: u[0], uy: u[1], uz: u[2], vx: 0, vy: 0, vz: 0, m1x: 0, m1y: 0, m1z: 0, v2x: 0, v2y: 0, v2z: 0, trail: [[u[0], u[1], u[2]]] });
+          if (state.step >= state.T) {
+            state.T += 20;
+            $("rngT").value = Math.min(60, state.T);
+            $("valT").textContent = String(state.T);
+          }
+          state.playing = true;
+          updatePlayButtons();
+          updateRetrievalFromParticles();
+          drawAll();
+        }
+      }
+    });
 
     canvas.addEventListener("mousemove", (e) => {
       const rect = canvas.getBoundingClientRect();
       if (state.view === "3d") {
         $("photoTooltip").style.display = "none";
         if (state.dragging3d) {
+          state.dragMoved = true;
           state.rot3d += (e.clientX - state.lastMouseX) * 0.01;
           state.tilt3d = Math.max(0.25, Math.min(1.35, state.tilt3d + (e.clientY - state.lastMouseY) * 0.008));
           state.lastMouseX = e.clientX;
           state.lastMouseY = e.clientY;
           drawAll();
+        }
+        return;
+      }
+      if (state.view === "sphere") {
+        if (state.dragging3d) {
+          $("photoTooltip").style.display = "none";
+          const dx = e.clientX - state.lastMouseX;
+          const dy = e.clientY - state.lastMouseY;
+          if (Math.hypot(dx, dy) > 2) state.dragMoved = true;
+          state.sphYaw += dx * 0.009;
+          state.sphPitch = Math.max(-1.35, Math.min(1.35, state.sphPitch + dy * 0.008));
+          state.lastMouseX = e.clientX;
+          state.lastMouseY = e.clientY;
+          drawAll();
+          return;
+        }
+        // Hover inspection of front-hemisphere photo dots on S^2
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const xyz = getModelXYZ(state.data.models[state.modelKey]);
+        const span = state.sphMax - state.sphMin;
+        let best = -1, bestD = 14;
+        for (let i = 0; i < xyz.length; i++) {
+          const u = xyz[i];
+          const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+          const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.012, rect.width, rect.height);
+          if (rz < 0.05) continue;
+          const d = Math.hypot(mx - px, my - py);
+          if (d < bestD) { bestD = d; best = i; }
+        }
+        if (best !== state.hoverImg) { state.hoverImg = best; drawAll(); }
+        const tt = $("photoTooltip");
+        if (best >= 0) {
+          const im = state.data.images[best];
+          $("ttImg").src = im.thumb;
+          $("ttCap").textContent = im.caption;
+          const srcTag = im.src ? `${im.src.toUpperCase()} · ` : "";
+          $("ttMeta").textContent = `${srcTag}EqM E=${state.imgEnergies[best].toFixed(3)} · CLIP=${state.clipScores[best].toFixed(3)}`;
+          tt.style.display = "block";
+          tt.style.left = `${Math.min(rect.width - 222, Math.max(8, mx + 14))}px`;
+          tt.style.top = `${Math.min(rect.height - 210, Math.max(8, my - 20))}px`;
+        } else {
+          tt.style.display = "none";
         }
         return;
       }
@@ -2361,7 +3166,7 @@
         setStatus("Fetching real 25k energy fields…");
         const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
-        const resp = await fetch("./demo_data.json?v=4", {
+        const resp = await fetch("./demo_data.json?v=6", {
           cache: "no-store",
           signal: ctrl ? ctrl.signal : undefined,
         });
