@@ -218,7 +218,7 @@ def run_suite_eqm_particles(
         )
         ms_t2i = (time.perf_counter() - t0) * 1000.0 / Q
         m_nag_t2i = _rank_metrics_from_top(top_t2i, tgt_t2i)
-        b_nag_t2i = float(count_distinct_basins(zp_t2i).float().mean().item())
+        b_nag_t2i = float(count_distinct_basins(zp_t2i))
 
         # NAG+Repulsion T->I
         t0 = time.perf_counter()
@@ -234,7 +234,7 @@ def run_suite_eqm_particles(
         )
         ms_t2i_r = (time.perf_counter() - t0) * 1000.0 / Q
         m_rep_t2i = _rank_metrics_from_top(top_t2i_r, tgt_t2i)
-        b_rep_t2i = float(count_distinct_basins(zp_t2i_r).float().mean().item())
+        b_rep_t2i = float(count_distinct_basins(zp_t2i_r))
 
         # I->T (NAG when symmetric, Adam-Spherical when asymmetric)
         extra_q = 0.0 if eh.symmetric else 0.5
@@ -255,7 +255,7 @@ def run_suite_eqm_particles(
         )
         ms_i2t = (time.perf_counter() - t0) * 1000.0 / Q
         m_nag_i2t = _rank_metrics_from_top(top_i2t, tgt_i2t)
-        b_nag_i2t = float(count_distinct_basins(zp_i2t).float().mean().item())
+        b_nag_i2t = float(count_distinct_basins(zp_i2t))
 
         out[pool] = {
             "q_count": Q,
@@ -320,7 +320,7 @@ def run_suite_eqm_sweeps(
             "mR": round((m["R1"] + m["R5"] + m["R10"]) / 3.0, 5),
             "cand_frac": round(float(u.item() / N_img), 5),
             "ms_per_q": round(ms, 3),
-            "basins": round(float(count_distinct_basins(zp).float().mean().item()), 2),
+            "basins": round(float(count_distinct_basins(zp)), 2),
         }
 
     # 1. Particle count sweep S in {1, 4, 16, 32, 64}
@@ -442,7 +442,7 @@ def run_suite_eqm_sweeps(
             "both10": round(sum(b10) / Q_cor, 5),
             "minmode10": round(sum(minm) / Q_cor, 5),
             "cand_frac": round(float(u_r.item() / N_img), 5),
-            "basins": round(float(count_distinct_basins(zp_r).float().mean().item()), 2),
+            "basins": round(float(count_distinct_basins(zp_r)), 2),
         }
 
     return {
@@ -775,7 +775,7 @@ def run_suite_multimode_or(
             cat_res["eqm_part_nag"] = {
                 **_score_cat_or([top_nag[i].cpu() for i in range(Q_cor)]),
                 "cand_frac": round(float(u_nag.item() / N_img), 5),
-                "basins": round(float(count_distinct_basins(zp_nag).float().mean().item()), 2),
+                "basins": round(float(count_distinct_basins(zp_nag)), 2),
             }
 
             zp_rep = descend_with_repulsion(_e_cat, n_queries=Q_cor, dim=dim, device=device, n_particles=16, steps=30, lr=0.25, langevin_noise=0.50, rep_weight=0.75, seed=seed)
@@ -783,7 +783,7 @@ def run_suite_multimode_or(
             cat_res["eqm_part_rep075"] = {
                 **_score_cat_or([top_rep[i].cpu() for i in range(Q_cor)]),
                 "cand_frac": round(float(u_rep.item() / N_img), 5),
-                "basins": round(float(count_distinct_basins(zp_rep).float().mean().item()), 2),
+                "basins": round(float(count_distinct_basins(zp_rep)), 2),
             }
 
             # Caption OR: EqM Full & EqM NAG+Repulsion
@@ -812,7 +812,7 @@ def run_suite_multimode_or(
             cap_res["eqm_part_rep075"] = {
                 **_score_cap_or([ctop[i].cpu() for i in range(len(cap_pairs))]),
                 "cand_frac": round(float(cu.item() / N_img), 5),
-                "basins": round(float(count_distinct_basins(czp).float().mean().item()), 2),
+                "basins": round(float(count_distinct_basins(czp)), 2),
             }
 
         out[pool] = {"category_or": cat_res, "caption_or": cap_res}
