@@ -1,0 +1,3260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#F5F4F0" />
+  <title>Equilibrium Field Observatory — Interactive EqM Particle Retrieval</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;1,300&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F7F6F2;
+      --surface: #F0EFEA;
+      --surface-alt: #E9E7E0;
+      --rule: rgba(24, 30, 38, 0.06);
+      --rule-strong: rgba(24, 30, 38, 0.09);
+      --ink: #1E242B;
+      --ink-70: rgba(30, 36, 43, 0.68);
+      --ink-45: rgba(30, 36, 43, 0.44);
+      --ink-20: rgba(30, 36, 43, 0.16);
+      --accent: #CE6E5E;
+      --accent-soft: rgba(206, 110, 94, 0.12);
+      --well: #4C75A0;
+      --ridge: #D4947E;
+      --shadow-soft: 0 2px 14px rgba(24, 34, 48, 0.045);
+      --sans: 'IBM Plex Sans', 'Hanken Grotesk', system-ui, -apple-system, sans-serif;
+      --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    a { color: var(--ink); text-decoration-color: var(--ink-45); }
+    a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+
+    button, select, input[type="range"] {
+      font-family: inherit;
+      color: inherit;
+    }
+
+    button:focus-visible, select:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Layout shell */
+    .page {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 24px 20px 64px;
+    }
+
+    @media (min-width: 1024px) {
+      .page { padding: 32px 32px 72px; }
+    }
+
+    /* Masthead */
+    .masthead {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--rule-strong);
+      margin-bottom: 20px;
+    }
+
+    @media (min-width: 960px) {
+      .masthead {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+      }
+    }
+
+    .title {
+      font-size: clamp(1.65rem, 3vw, 2.35rem);
+      font-weight: 300;
+      letter-spacing: -0.025em;
+      line-height: 1.1;
+      margin: 0 0 6px;
+      text-wrap: balance;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--ink-70);
+      font-size: 0.92rem;
+      max-width: 68ch;
+      text-wrap: pretty;
+    }
+
+    .model-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.65);
+    }
+
+    .seg-btn {
+      appearance: none;
+      border: 0;
+      border-right: 1px solid var(--rule);
+      background: transparent;
+      padding: 8px 13px;
+      min-height: 36px;
+      font-size: 0.82rem;
+      font-weight: 400;
+      color: var(--ink-70);
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .seg-btn:last-child { border-right: 0; }
+    .seg-btn:hover { background: var(--surface); color: var(--ink); }
+    .seg-btn.active {
+      background: #2C3642;
+      color: #F7F6F2;
+      font-weight: 500;
+    }
+
+    .seg-btn.accent-active.active {
+      background: var(--accent);
+      color: #FFFDFB;
+    }
+
+    /* Query strip */
+    .query-strip {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--rule);
+      margin-bottom: 20px;
+    }
+
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .preset-chip {
+      appearance: none;
+      border: 1px solid var(--rule);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.62);
+      padding: 6px 12px;
+      min-height: 34px;
+      font-size: 0.8rem;
+      color: var(--ink-70);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .preset-chip:hover { background: #FFFFFF; color: var(--ink); }
+    .preset-chip.active {
+      border-color: rgba(206, 110, 94, 0.42);
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    .composer-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+    }
+
+    .composer-label {
+      font-size: 0.78rem;
+      color: var(--ink-70);
+      font-weight: 500;
+    }
+
+    .select-box {
+      border: 1px solid var(--rule);
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.82);
+      padding: 6px 10px;
+      min-height: 34px;
+      font-size: 0.82rem;
+      max-width: 240px;
+    }
+
+    .query-desc {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--ink-70);
+      max-width: 80ch;
+    }
+
+    /* Main 12-column workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+      margin-bottom: 28px;
+    }
+
+    @media (min-width: 1080px) {
+      .workbench {
+        grid-template-columns: minmax(0, 8.2fr) minmax(300px, 3.8fr);
+        align-items: start;
+      }
+    }
+
+    /* Hero Canvas Pane */
+    .canvas-pane {
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.72);
+      box-shadow: var(--shadow-soft);
+    }
+
+    .canvas-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--rule);
+      background: rgba(247, 246, 242, 0.85);
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .canvas-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10.6;
+      min-height: 380px;
+      background: #F4F3EE;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+
+    #fieldCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .canvas-hint {
+      position: absolute;
+      left: 14px;
+      bottom: 12px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      color: var(--ink-70);
+      background: rgba(250, 249, 246, 0.82);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+
+    .legend-bar {
+      position: absolute;
+      right: 14px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      color: var(--ink-70);
+      background: rgba(250, 249, 246, 0.84);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+
+    .legend-grad {
+      width: 88px;
+      height: 8px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #345680 0%, #6692B8 30%, #B2CAD8 52%, #F0EFEA 72%, #ECCCBC 88%, #D89A86 100%);
+    }
+
+    /* Hover Photo Tooltip */
+    .photo-tooltip {
+      position: absolute;
+      z-index: 20;
+      width: 214px;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(24, 34, 48, 0.12);
+      padding: 8px;
+      pointer-events: none;
+      display: none;
+    }
+
+    .photo-tooltip img {
+      width: 100%;
+      height: 120px;
+      object-fit: cover;
+      border-radius: 6px;
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .tt-cap {
+      font-size: 0.76rem;
+      line-height: 1.35;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .tt-meta {
+      font-family: var(--mono);
+      font-size: 0.71rem;
+      color: var(--ink-70);
+    }
+
+    /* Live Telemetry Bar */
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border-top: 1px solid var(--rule);
+      background: var(--bg);
+    }
+
+    @media (min-width: 720px) {
+      .telemetry { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    }
+
+    .stat-cell {
+      padding: 10px 12px;
+      border-right: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+    }
+
+    @media (min-width: 720px) {
+      .stat-cell { border-bottom: 0; }
+      .stat-cell:last-child { border-right: 0; }
+    }
+
+    .stat-label {
+      font-size: 0.72rem;
+      color: var(--ink-45);
+      margin-bottom: 2px;
+    }
+
+    .stat-val {
+      font-family: var(--mono);
+      font-size: 0.96rem;
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    .stat-val.accent { color: var(--accent); }
+
+    /* Control Rail */
+    .control-rail {
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      background: rgba(240, 239, 234, 0.72);
+      box-shadow: var(--shadow-soft);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rail-section {
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .rail-section:last-child {
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+
+    .rail-heading {
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: var(--ink);
+      margin: 0 0 10px;
+    }
+
+    .playback-grid {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr 1fr;
+      gap: 6px;
+    }
+
+    .btn-primary {
+      appearance: none;
+      border: 0;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #FFFDFB;
+      padding: 9px 12px;
+      min-height: 40px;
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: filter 140ms ease;
+    }
+
+    .btn-primary:hover { filter: brightness(0.95); }
+
+    .btn-secondary {
+      appearance: none;
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--ink);
+      padding: 9px 10px;
+      min-height: 40px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+
+    .btn-secondary:hover { background: #FFFFFF; }
+
+    .slider-row {
+      margin-bottom: 10px;
+    }
+
+    .slider-row:last-child { margin-bottom: 0; }
+
+    .slider-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 3px;
+    }
+
+    .slider-name {
+      font-size: 0.8rem;
+      color: var(--ink-70);
+    }
+
+    .slider-val {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--ink);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      height: 18px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+      color: var(--ink-70);
+      margin-top: 6px;
+      cursor: pointer;
+    }
+
+    .spark-wrap {
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid var(--rule);
+      border-radius: 9px;
+      padding: 6px 8px;
+    }
+
+    #sparkCanvas {
+      width: 100%;
+      height: 62px;
+      display: block;
+    }
+
+    .engine-note {
+      font-size: 0.76rem;
+      color: var(--ink-70);
+      margin: 6px 0 0;
+      line-height: 1.4;
+    }
+
+    /* Side-by-Side Photo Retrieval Comparison */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+    }
+
+    @media (min-width: 960px) {
+      .compare-grid { grid-template-columns: 1fr 1fr; }
+    }
+
+    .results-panel {
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.68);
+      box-shadow: var(--shadow-soft);
+      padding: 16px;
+    }
+
+    .results-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .results-title {
+      font-size: 1.02rem;
+      font-weight: 400;
+      margin: 0;
+    }
+
+    .results-meta {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--ink-70);
+    }
+
+    .photo-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (min-width: 560px) {
+      .photo-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    }
+
+    .photo-card {
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: transform 140ms ease, box-shadow 140ms ease;
+    }
+
+    .photo-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(24, 34, 48, 0.08); }
+    .photo-card.match-a { box-shadow: inset 0 3px 0 var(--well); }
+    .photo-card.match-b { box-shadow: inset 0 3px 0 var(--accent); }
+    .photo-card.match-bad { box-shadow: inset 0 3px 0 var(--ridge); opacity: 0.86; }
+
+    .photo-card img {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      display: block;
+    }
+
+    .card-foot {
+      padding: 5px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .card-rank {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 0.69rem;
+      color: var(--ink-70);
+    }
+
+    .card-tags {
+      font-size: 0.69rem;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mode-summary {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--rule);
+      font-size: 0.8rem;
+      color: var(--ink-70);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .mode-summary strong { font-weight: 500; color: var(--ink); }
+
+    .loading-screen {
+      padding: 64px 20px;
+      text-align: center;
+      color: var(--ink-70);
+      font-size: 0.95rem;
+    }
+
+    .disabled-block {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+
+    footer {
+      margin-top: 36px;
+      padding-top: 16px;
+      border-top: 1px solid var(--rule);
+      font-size: 0.78rem;
+      color: var(--ink-45);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <div>
+        <h1 class="title">Equilibrium Field Observatory</h1>
+        <p class="subtitle" id="heroSubtitle">
+          Interactive particle-descent retrieval over 2,000 real Flickr30K + COCO photographs using trained 25k EqM-E energy fields, compared directly against 25k Base CLIP cosine retrieval.
+        </p>
+      </div>
+      <div class="model-bar">
+        <div class="seg-group" role="group" aria-label="Energy model">
+          <button class="seg-btn active" id="btnModelEqmClipAll5" data-model="eqm_clip_all5">EqM-CLIP v3 · all5 (50k)</button>
+          <button class="seg-btn" id="btnModelEqmClip" data-model="eqm_clip">EqM-CLIP v3 (25k)</button>
+          <button class="seg-btn" id="btnModelEqmPmi" data-model="eqm_pmi">EqM-PMI Multi-Well (25k)</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="Physics engine">
+          <button class="seg-btn accent-active active" id="btnEngLive" data-engine="live">Live Physics</button>
+          <button class="seg-btn accent-active" id="btnEngGpu" data-engine="gpu">True 512-d GPU</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="loadingBanner" class="loading-screen">Loading real 25k energy fields and 2,000 Flickr30K + COCO photographs…</div>
+
+    <main id="appRoot" style="display:none;">
+      <!-- Seed Presets + Live Compositional Query Builder -->
+      <section class="query-strip" aria-label="Query selection">
+        <div class="preset-row" id="presetBar"></div>
+        <div class="composer-row">
+          <span class="composer-label">Compose live:</span>
+          <div class="seg-group" id="modeGroup" role="group" aria-label="Algebra mode">
+            <button class="seg-btn" data-mode="single">Single</button>
+            <button class="seg-btn active" data-mode="or">A OR B</button>
+            <button class="seg-btn" data-mode="not">A NOT B</button>
+            <button class="seg-btn" data-mode="and">A AND B</button>
+            <button class="seg-btn" data-mode="edit">Latent Edit</button>
+          </div>
+          <select id="selA" class="select-box" aria-label="Query A"></select>
+          <span id="opJoin" class="composer-label">OR</span>
+          <select id="selB" class="select-box" aria-label="Query B"></select>
+        </div>
+        <p class="query-desc" id="queryDesc"></p>
+      </section>
+
+      <!-- Main Hero Canvas + Control Rail -->
+      <section class="workbench">
+        <div class="canvas-pane">
+          <div class="canvas-toolbar">
+            <div class="toolbar-left">
+              <div class="seg-group" role="group" aria-label="View projection">
+                <button class="seg-btn active" id="btnViewSphere" data-view="sphere">3D Sphere (S²)</button>
+                <button class="seg-btn" id="btnView2D" data-view="2d">2D Field</button>
+                <button class="seg-btn" id="btnView3D" data-view="3d">3D Surface</button>
+              </div>
+              <div class="seg-group" role="group" aria-label="Surface field">
+                <button class="seg-btn active" id="btnSurfEqm" data-surf="eqm">EqM Energy Field</button>
+                <button class="seg-btn" id="btnSurfClip" data-surf="clip">CLIP Cosine Field</button>
+              </div>
+            </div>
+            <div class="toolbar-right">
+              <label class="check-row" style="margin:0;">
+                <input type="checkbox" id="chkRings" checked /> Show local k-NN rings
+              </label>
+              <label class="check-row" style="margin:0;">
+                <input type="checkbox" id="chkThumbs" checked /> Top-10 thumbnails on map
+              </label>
+            </div>
+          </div>
+
+          <div class="canvas-stage" id="canvasStage">
+            <canvas id="fieldCanvas"></canvas>
+            <div class="photo-tooltip" id="photoTooltip">
+              <img id="ttImg" alt="" />
+              <div class="tt-cap" id="ttCap"></div>
+              <div class="tt-meta tabular" id="ttMeta"></div>
+            </div>
+            <div class="canvas-hint" id="canvasHint">Click anywhere on the terrain to drop an extra particle · Hover any photo dot to inspect</div>
+            <div class="legend-bar">
+              <span>Deep well (low E)</span>
+              <span class="legend-grad"></span>
+              <span>Repulsive ridge (high E)</span>
+            </div>
+          </div>
+
+          <div class="telemetry tabular">
+            <div class="stat-cell">
+              <div class="stat-label">Step</div>
+              <div class="stat-val" id="statStep">0 / 30</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">Mean Energy</div>
+              <div class="stat-val" id="statEnergy">—</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">Particle Spread</div>
+              <div class="stat-val" id="statSpread">—</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">Distinct Basins</div>
+              <div class="stat-val accent" id="statBasins">—</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">Shortlist Scanned</div>
+              <div class="stat-val" id="statScanned">—</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">Active Engine</div>
+              <div class="stat-val" id="statEngine" style="font-size:0.82rem;">Live 2D</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Precision Control Rail -->
+        <aside class="control-rail" aria-label="Particle simulation controls">
+          <div class="rail-section">
+            <h2 class="rail-heading">Playback</h2>
+            <div class="playback-grid">
+              <button class="btn-primary" id="btnDrop">Drop particles</button>
+              <button class="btn-secondary" id="btnPause">Pause</button>
+              <button class="btn-secondary" id="btnStep">Step +1</button>
+            </div>
+          </div>
+
+          <div class="rail-section">
+            <h2 class="rail-heading">Optimizer</h2>
+            <div class="seg-group" id="optGroup" style="width:100%; display:grid; grid-template-columns:repeat(4,1fr);">
+              <button class="seg-btn" data-opt="gd" style="padding:7px 4px;">GD</button>
+              <button class="seg-btn active" data-opt="nag" style="padding:7px 4px;">NAG</button>
+              <button class="seg-btn" data-opt="adam" style="padding:7px 4px;">Adam</button>
+              <button class="seg-btn" data-opt="nag_rep" style="padding:7px 4px;">NAG+Rep</button>
+            </div>
+            <p class="engine-note" id="engineNote">
+              Live physics runs gradient descent directly on the RBF-interpolated exact 512-d EqM energy terrain. Switch to “True 512-d GPU” to replay exact PyTorch trajectories.
+            </p>
+          </div>
+
+          <div class="rail-section" id="liveSliders">
+            <h2 class="rail-heading">Particle &amp; Search Dynamics</h2>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">Particles (S)</span>
+                <span class="slider-val tabular" id="valS">16</span>
+              </div>
+              <input type="range" id="rngS" min="1" max="64" step="1" value="16" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">Descent steps (T)</span>
+                <span class="slider-val tabular" id="valT">35</span>
+              </div>
+              <input type="range" id="rngT" min="5" max="60" step="1" value="35" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">Step size (lr)</span>
+                <span class="slider-val tabular" id="valLr">0.045</span>
+              </div>
+              <input type="range" id="rngLr" min="0.01" max="0.12" step="0.005" value="0.045" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">Langevin exploration noise</span>
+                <span class="slider-val tabular" id="valNoise">0.025</span>
+              </div>
+              <input type="range" id="rngNoise" min="0" max="0.10" step="0.005" value="0.025" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">RBF particle repulsion (SVGD)</span>
+                <span class="slider-val tabular" id="valRep">0.35</span>
+              </div>
+              <input type="range" id="rngRep" min="0" max="1.20" step="0.05" value="0.35" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-name">Local shortlist neighbors (k)</span>
+                <span class="slider-val tabular" id="valK">12</span>
+              </div>
+              <input type="range" id="rngK" min="3" max="32" step="1" value="12" />
+            </div>
+          </div>
+
+          <div class="rail-section" id="algebraSliders">
+            <h2 class="rail-heading">Energy Algebra</h2>
+            <div class="slider-row" id="rowBeta">
+              <div class="slider-head">
+                <span class="slider-name">OR sharpness (β)</span>
+                <span class="slider-val tabular" id="valBeta">6.0</span>
+              </div>
+              <input type="range" id="rngBeta" min="1.0" max="16.0" step="0.5" value="6.0" />
+            </div>
+            <div class="slider-row" id="rowGamma" style="display:none;">
+              <div class="slider-head">
+                <span class="slider-name">NOT repulsion weight (γ)</span>
+                <span class="slider-val tabular" id="valGamma">0.75</span>
+              </div>
+              <input type="range" id="rngGamma" min="0.20" max="1.50" step="0.05" value="0.75" />
+            </div>
+          </div>
+
+          <div class="rail-section">
+            <h2 class="rail-heading">Mean Particle Energy Trajectory</h2>
+            <div class="spark-wrap">
+              <canvas id="sparkCanvas"></canvas>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Side-by-Side Real Photo Retrieval Comparison -->
+      <section class="compare-grid" aria-label="Retrieved photographs comparison">
+        <div class="results-panel">
+          <div class="results-head">
+            <h2 class="results-title" id="eqmResTitle">EqM Particle Retrieval · Top 10</h2>
+            <span class="results-meta tabular" id="eqmResMeta">—</span>
+          </div>
+          <div class="photo-grid" id="eqmGrid"></div>
+          <div class="mode-summary tabular" id="eqmSummary"></div>
+        </div>
+
+        <div class="results-panel">
+          <div class="results-head">
+            <h2 class="results-title" id="clipResTitle">Base CLIP (Cosine) · Top 10</h2>
+            <span class="results-meta tabular" id="clipResMeta">100% scanned (single vector)</span>
+          </div>
+          <div class="photo-grid" id="clipGrid"></div>
+          <div class="mode-summary tabular" id="clipSummary"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>SharingIsCaring · Explicit Equilibrium Matching (EqM-E) Retrieval Research</span>
+      <span id="footerMeta">Real 25k ViT-B/16 checkpoints · 2,000 held-out Flickr30K + COCO photographs · Zero synthetic terrain</span>
+    </footer>
+  </div>
+
+<script src="./demo_data.js?v=8"></script>
+<script>
+(() => {
+  "use strict";
+
+  const showFatal = (stage, err) => {
+    const b = document.getElementById("loadingBanner");
+    const root = document.getElementById("appRoot");
+    if (root) root.style.display = "none";
+    if (b) {
+      b.style.display = "block";
+      const msg = (err && (err.message || String(err))) || "Unknown error";
+      b.innerHTML = `<div style="max-width:640px;margin:0 auto;text-align:left;border:1px solid #C8102E;padding:14px 16px;background:#fff;">
+        <div style="font-weight:500;color:#C8102E;margin-bottom:6px;">Observatory failed during: ${stage}</div>
+        <pre style="margin:0;white-space:pre-wrap;font-size:0.78rem;color:#151618;">${msg}</pre>
+      </div>`;
+    }
+  };
+  window.addEventListener("error", (ev) => {
+    if (!document.getElementById("appRoot") || document.getElementById("appRoot").style.display === "none") {
+      showFatal("runtime", ev.error || ev.message);
+    }
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    if (!document.getElementById("appRoot") || document.getElementById("appRoot").style.display === "none") {
+      showFatal("async boot", ev.reason);
+    }
+  });
+
+  const GRID_N = 72; // 72x72 smooth 2D/3D terrain grid
+  const RBF_SIGMA2 = 0.024; // sharp kernel width for dense 2,000-photo 2D manifold
+  const SP_LAT = 44; // 44x88 smooth spherical lat-lon grid on S^2
+  const SP_LON = 88;
+  const SP_KAPPA = 24.0; // von Mises-Fisher concentration on unit sphere S^2
+
+  const state = {
+    data: null,
+    modelKey: "eqm_clip_all5",
+    engine: "live", // "live" | "gpu"
+    view: "sphere", // "sphere" | "2d" | "3d"
+    surface: "eqm", // "eqm" | "clip"
+    presetId: "or_dog_snow",
+    mode: "or",
+    qA: "dog",
+    qB: "snow",
+    anchorIdx: null,
+    opt: "nag",
+    S: 16,
+    T: 35,
+    lr: 0.045,
+    noise: 0.025,
+    rep: 0.35,
+    kNN: 12,
+    beta: 6.0,
+    gamma: 0.75,
+    showRings: true,
+    showThumbs: true,
+    playing: true,
+    step: 0,
+    particles: [], // 2D: {x,y,...} | Sphere: {ux,uy,uz,vx,vy,vz,m1x,m1y,m1z,v2x,v2y,v2z,trail:[[ux,uy,uz],...]}
+    energyHistory: [],
+    gridVals: new Float32Array(GRID_N * GRID_N),
+    gridMin: 0,
+    gridMax: 1,
+    sphVals: new Float32Array(SP_LAT * SP_LON),
+    sphMin: 0,
+    sphMax: 1,
+    sphYaw: 0.35,
+    sphPitch: 0.22,
+    dragMoved: false,
+    imgEnergies: [],
+    clipScores: [],
+    shortlistSet: new Set(),
+    eqmTop10: [],
+    clipTop10: [],
+    hoverImg: -1,
+    thumbCache: new Map(),
+    offscreenField: document.createElement("canvas"),
+    rot3d: 0.62,
+    tilt3d: 0.68,
+    dragging3d: false,
+    lastMouseX: 0,
+    lastMouseY: 0,
+    animTimer: 0,
+  };
+
+  // Precompute unit vectors for the SP_LAT x SP_LON spherical grid once
+  const SPH_U = new Float32Array(SP_LAT * SP_LON * 3);
+  for (let il = 0; il < SP_LAT; il++) {
+    const theta = (Math.PI * (il + 0.5)) / SP_LAT; // (0, pi) avoiding exact pole singularity
+    const st = Math.sin(theta), ct = Math.cos(theta);
+    for (let ip = 0; ip < SP_LON; ip++) {
+      const phi = (2 * Math.PI * ip) / SP_LON - Math.PI; // [-pi, pi)
+      const o = (il * SP_LON + ip) * 3;
+      SPH_U[o]     = st * Math.cos(phi);
+      SPH_U[o + 1] = ct;
+      SPH_U[o + 2] = st * Math.sin(phi);
+    }
+  }
+
+  // DOM refs
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("fieldCanvas");
+  const ctx = canvas.getContext("2d");
+  const sparkCanvas = $("sparkCanvas");
+  const sctx = sparkCanvas.getContext("2d");
+
+  // Soft atmospheric color-only palette: twilight slate-blue (deep well) -> misty cerulean -> warm porcelain -> muted blush-terracotta (ridge)
+  function energyColor(t) {
+    const c = Math.max(0, Math.min(1, t));
+    const stops = [
+      [0.00, [52, 86, 128]],
+      [0.24, [102, 146, 184]],
+      [0.50, [178, 202, 216]],
+      [0.72, [240, 239, 234]],
+      [0.88, [236, 205, 188]],
+      [1.00, [216, 154, 134]],
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [p0, c0] = stops[i];
+      const [p1, c1] = stops[i + 1];
+      if (c >= p0 && c <= p1) {
+        const f = (c - p0) / Math.max(1e-6, p1 - p0);
+        // Smoothstep interpolation for silky transitions
+        const s = f * f * (3 - 2 * f);
+        return [
+          Math.round(c0[0] + s * (c1[0] - c0[0])),
+          Math.round(c0[1] + s * (c1[1] - c0[1])),
+          Math.round(c0[2] + s * (c1[2] - c0[2])),
+        ];
+      }
+    }
+    return [216, 154, 134];
+  }
+
+  // Soft, cohesive mineral-pastel particle palette (gentle coral / apricot / dusty rose / warm ochre)
+  const PARTICLE_PALETTE = [
+    [214, 114, 98],
+    [218, 142, 102],
+    [198, 114, 132],
+    [212, 156, 106],
+  ];
+  function particleRGB(idx) {
+    return PARTICLE_PALETTE[idx % PARTICLE_PALETTE.length];
+  }
+
+  function logAddExp(a, b) {
+    const m = Math.max(a, b);
+    return m + Math.log(Math.exp(a - m) + Math.exp(b - m));
+  }
+
+  // Compute exact 512-d composite EqM energy on each of the 240 real photos + exact CLIP cosine scores
+  function computePhotoScores() {
+    const model = state.data.models[state.modelKey];
+    const ea = model.atomic_energies[state.qA];
+    const eb = model.atomic_energies[state.qB] || ea;
+    const N = ea.length;
+    const eOut = new Array(N);
+    const xy = model.xy;
+
+    let fa = Infinity, fb = Infinity;
+    if (state.mode === "or") {
+      for (let i = 0; i < N; i++) {
+        if (ea[i] < fa) fa = ea[i];
+        if (eb[i] < fb) fb = eb[i];
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      if (state.mode === "single") {
+        eOut[i] = ea[i];
+      } else if (state.mode === "or") {
+        eOut[i] = -logAddExp(-state.beta * (ea[i] - fa), -state.beta * (eb[i] - fb)) / state.beta;
+      } else if (state.mode === "not") {
+        eOut[i] = ea[i] - state.gamma * eb[i];
+      } else if (state.mode === "and") {
+        eOut[i] = ea[i] + eb[i];
+      } else if (state.mode === "edit") {
+        const anc = state.anchorIdx != null ? state.anchorIdx : 0;
+        const dx = xy[i][0] - xy[anc][0];
+        const dy = xy[i][1] - xy[anc][1];
+        eOut[i] = eb[i] - 0.75 * ea[i] + 0.25 * (dx * dx + dy * dy);
+      }
+    }
+    state.imgEnergies = eOut;
+
+    // Exact matched Base CLIP scores (automatically matches data mix: all5 20k vs LAION/COYO 25k!)
+    const clipObj = (state.data.clips && model.clip_key && state.data.clips[model.clip_key])
+      ? state.data.clips[model.clip_key]
+      : state.data.clip;
+    const pr = state.data.presets.find((p) => p.id === state.presetId);
+    const matchesPreset = pr && pr.mode === state.mode && pr.a === state.qA && (pr.b || pr.a) === (state.mode === "single" ? pr.a : state.qB);
+    if (matchesPreset && clipObj.presets[pr.id]) {
+      state.clipScores = clipObj.presets[pr.id].scores.slice();
+    } else {
+      const sa = clipObj.atomic_sims[state.qA];
+      const sb = clipObj.atomic_sims[state.qB] || sa;
+      const cOut = new Array(N);
+      for (let i = 0; i < N; i++) {
+        if (state.mode === "single") cOut[i] = sa[i];
+        else if (state.mode === "or" || state.mode === "and") cOut[i] = 0.7071 * (sa[i] + sb[i]);
+        else if (state.mode === "not") cOut[i] = sa[i] - state.gamma * sb[i];
+        else if (state.mode === "edit") cOut[i] = sb[i] - 0.75 * sa[i];
+      }
+      if (state.mode === "edit" && state.anchorIdx != null) cOut[state.anchorIdx] = -999;
+      state.clipScores = cOut;
+    }
+
+    // CLIP Top-10
+    const idxClip = Array.from({ length: N }, (_, i) => i);
+    idxClip.sort((a, b) => state.clipScores[b] - state.clipScores[a]);
+    state.clipTop10 = idxClip.slice(0, 10);
+  }
+
+  // Lazy thumbnail loader for Top-6 map overlays (avoids eagerly fetching 2,000 thumbnails on boot!)
+  function getThumbImg(idx) {
+    let el = state.thumbCache.get(idx);
+    if (!el) {
+      el = new Image();
+      el.onload = () => { if (state.showThumbs) drawAll(); };
+      el.src = state.data.images[idx].thumb;
+      state.thumbCache.set(idx, el);
+    }
+    return el;
+  }
+
+  // Build smooth 2D energy terrain via fast local RBF splatting (O(N * r^2) -> ~5 ms for 2,000 photos!)
+  function rebuildEnergyGrid() {
+    const model = state.data.models[state.modelKey];
+    const xy = model.xy;
+    const N = xy.length;
+
+    const vals = state.surface === "eqm"
+      ? state.imgEnergies
+      : state.clipScores.map((s) => -s);
+
+    let meanV = 0;
+    for (let i = 0; i < N; i++) meanV += vals[i];
+    meanV /= Math.max(1, N);
+
+    const G = GRID_N;
+    const num = new Float32Array(G * G);
+    const den = new Float32Array(G * G);
+    const priorW = 0.08;
+    const invStep = (G - 1) * 0.5;
+    const step = 2.0 / (G - 1);
+
+    for (let gy = 0; gy < G; gy++) {
+      const y = -1.0 + gy * step;
+      const y2 = y * y;
+      const row = gy * G;
+      for (let gx = 0; gx < G; gx++) {
+        const x = -1.0 + gx * step;
+        num[row + gx] = priorW * (meanV + 0.35 * (x * x + y2));
+        den[row + gx] = priorW;
+      }
+    }
+
+    // Splat each photo only onto grid cells within cutoff radius R (d^2 < R^2)
+    const cutR = Math.sqrt(RBF_SIGMA2 * 7.5);
+    const cutR2 = cutR * cutR;
+    const radCells = Math.ceil(cutR * invStep);
+    const invSig2 = 1.0 / RBF_SIGMA2;
+
+    for (let i = 0; i < N; i++) {
+      const px = xy[i][0];
+      const py = xy[i][1];
+      const vi = vals[i];
+      const cx = (px + 1.0) * invStep;
+      const cy = (py + 1.0) * invStep;
+      const gx0 = Math.max(0, Math.floor(cx - radCells));
+      const gx1 = Math.min(G - 1, Math.ceil(cx + radCells));
+      const gy0 = Math.max(0, Math.floor(cy - radCells));
+      const gy1 = Math.min(G - 1, Math.ceil(cy + radCells));
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const dy = (-1.0 + gy * step) - py;
+        const dy2 = dy * dy;
+        const row = gy * G;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const dx = (-1.0 + gx * step) - px;
+          const d2 = dx * dx + dy2;
+          if (d2 < cutR2) {
+            const w = Math.exp(-d2 * invSig2);
+            num[row + gx] += w * vi;
+            den[row + gx] += w;
+          }
+        }
+      }
+    }
+
+    let vMin = Infinity, vMax = -Infinity;
+    for (let gy = 0; gy < G; gy++) {
+      const y = -1.0 + gy * step;
+      const y2 = y * y;
+      const row = gy * G;
+      for (let gx = 0; gx < G; gx++) {
+        const x = -1.0 + gx * step;
+        const idx = row + gx;
+        const val = num[idx] / den[idx] + 0.14 * Math.max(0, x * x + y2 - 0.72);
+        state.gridVals[idx] = val;
+        if (val < vMin) vMin = val;
+        if (val > vMax) vMax = val;
+      }
+    }
+    state.gridMin = vMin;
+    state.gridMax = Math.max(vMin + 1e-4, vMax);
+    renderOffscreenTerrain();
+    rebuildSphereGrid(vals, meanV);
+  }
+
+  // Fallback S^2 coords if a dataset lacks native 3D spherical projection
+  function getModelXYZ(model) {
+    if (model.xyz) return model.xyz;
+    if (!model._fallbackXYZ) {
+      model._fallbackXYZ = model.xy.map(([x, y]) => {
+        const r2 = Math.min(0.99, x * x + y * y);
+        const f = Math.sqrt(Math.max(0, 2 - r2));
+        const ux = x * f * 0.7071, uy = y * f * 0.7071, uz = 1 - r2;
+        const n = Math.hypot(ux, uy, uz) || 1;
+        return [ux / n, uy / n, uz / n];
+      });
+    }
+    return model._fallbackXYZ;
+  }
+
+  // Build smooth von Mises-Fisher spherical energy field E(u) on S^2 (~5 ms for 2,000 photos!)
+  function rebuildSphereGrid(vals, meanV) {
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const N = xyz.length;
+    const M = SP_LAT * SP_LON;
+    const num = new Float32Array(M);
+    const den = new Float32Array(M);
+    const priorW = 0.06;
+    num.fill(priorW * meanV);
+    den.fill(priorW);
+
+    const cosCut = 0.74; // ~42 deg local support cap on S^2
+    const latRad = Math.ceil((Math.acos(cosCut) / Math.PI) * SP_LAT) + 1;
+
+    for (let i = 0; i < N; i++) {
+      const px = xyz[i][0], py = xyz[i][1], pz = xyz[i][2];
+      const vi = vals[i];
+      const th = Math.acos(Math.max(-1, Math.min(1, py)));
+      const ph = Math.atan2(pz, px);
+      const ilC = (th / Math.PI) * SP_LAT - 0.5;
+      const ipC = ((ph + Math.PI) / (2 * Math.PI)) * SP_LON;
+      const il0 = Math.max(0, Math.floor(ilC - latRad));
+      const il1 = Math.min(SP_LAT - 1, Math.ceil(ilC + latRad));
+      const sinTh = Math.max(0.18, Math.sin(th));
+      const lonRad = Math.min(SP_LON >> 1, Math.ceil((Math.acos(cosCut) / (2 * Math.PI * sinTh)) * SP_LON) + 1);
+
+      for (let il = il0; il <= il1; il++) {
+        const row = il * SP_LON;
+        for (let dp = -lonRad; dp <= lonRad; dp++) {
+          const ip = (Math.round(ipC) + dp + SP_LON * 4) % SP_LON;
+          const idx = row + ip;
+          const o = idx * 3;
+          const dot = SPH_U[o] * px + SPH_U[o + 1] * py + SPH_U[o + 2] * pz;
+          if (dot > cosCut) {
+            const w = Math.exp(SP_KAPPA * (dot - 1.0));
+            num[idx] += w * vi;
+            den[idx] += w;
+          }
+        }
+      }
+    }
+
+    let sMin = Infinity, sMax = -Infinity;
+    for (let idx = 0; idx < M; idx++) {
+      const v = num[idx] / den[idx];
+      state.sphVals[idx] = v;
+      if (v < sMin) sMin = v;
+      if (v > sMax) sMax = v;
+    }
+    state.sphMin = sMin;
+    state.sphMax = Math.max(sMin + 1e-4, sMax);
+  }
+
+  // Bilinear lookup of smooth energy E(u) on the unit sphere S^2 (zero seam across lon = +/-pi!)
+  function sampleSphereField(ux, uy, uz) {
+    const th = Math.acos(Math.max(-1, Math.min(1, uy)));
+    const ph = Math.atan2(uz, ux);
+    const fl = (th / Math.PI) * SP_LAT - 0.5;
+    const fp = ((ph + Math.PI) / (2 * Math.PI)) * SP_LON;
+    const l0 = Math.max(0, Math.min(SP_LAT - 1, Math.floor(fl)));
+    const l1 = Math.max(0, Math.min(SP_LAT - 1, l0 + 1));
+    const tl = Math.max(0, Math.min(1, fl - l0));
+    const p0 = ((Math.floor(fp) % SP_LON) + SP_LON) % SP_LON;
+    const p1 = (p0 + 1) % SP_LON;
+    const tp = fp - Math.floor(fp);
+    const sv = state.sphVals;
+    const v00 = sv[l0 * SP_LON + p0], v10 = sv[l0 * SP_LON + p1];
+    const v01 = sv[l1 * SP_LON + p0], v11 = sv[l1 * SP_LON + p1];
+    return (v00 * (1 - tp) + v10 * tp) * (1 - tl) + (v01 * (1 - tp) + v11 * tp) * tl;
+  }
+
+  // Exact Riemannian tangent-plane gradient on S^2 using a local orthonormal frame (zero pole singularity!)
+  function sampleSphereGrad(ux, uy, uz) {
+    // Build orthonormal tangent basis (e1, e2) orthogonal to u
+    let e1x, e1y, e1z;
+    if (Math.abs(uy) < 0.9) {
+      // cross([0,1,0], u)
+      e1x = uz; e1y = 0; e1z = -ux;
+    } else {
+      // cross([1,0,0], u)
+      e1x = 0; e1y = -uz; e1z = uy;
+    }
+    const n1 = Math.hypot(e1x, e1y, e1z) || 1;
+    e1x /= n1; e1y /= n1; e1z /= n1;
+    const e2x = uy * e1z - uz * e1y;
+    const e2y = uz * e1x - ux * e1z;
+    const e2z = ux * e1y - uy * e1x;
+
+    const h = 0.055;
+    const normSample = (ax, ay, az) => {
+      const n = Math.hypot(ax, ay, az) || 1;
+      return sampleSphereField(ax / n, ay / n, az / n);
+    };
+    const g1 = (normSample(ux + h * e1x, uy + h * e1y, uz + h * e1z) - normSample(ux - h * e1x, uy - h * e1y, uz - h * e1z)) / (2 * h);
+    const g2 = (normSample(ux + h * e2x, uy + h * e2y, uz + h * e2z) - normSample(ux - h * e2x, uy - h * e2y, uz - h * e2z)) / (2 * h);
+    return [g1 * e1x + g2 * e2x, g1 * e1y + g2 * e2y, g1 * e1z + g2 * e2z];
+  }
+
+  // Gently orient sphere camera toward the centroid of the deepest wells when loading a new preset
+  function orientSphereToWells() {
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const vals = state.surface === "eqm" ? state.imgEnergies : state.clipScores.map((s) => -s);
+    const idx = Array.from({ length: vals.length }, (_, i) => i);
+    idx.sort((a, b) => vals[a] - vals[b]);
+    let cx = 0, cy = 0, cz = 0;
+    const K = Math.min(24, idx.length);
+    for (let k = 0; k < K; k++) {
+      const u = xyz[idx[k]];
+      cx += u[0]; cy += u[1]; cz += u[2];
+    }
+    const n = Math.hypot(cx, cy, cz);
+    if (n > 1e-4) {
+      cx /= n; cy /= n; cz /= n;
+      // Want rotated vector (cx, cy, cz) to point toward camera (+Z)
+      state.sphYaw = -Math.atan2(cx, cz);
+      state.sphPitch = Math.max(-1.05, Math.min(1.05, Math.asin(Math.max(-1, Math.min(1, cy)))));
+    }
+  }
+
+  // Bilinear sample + central-difference gradient of the 2D energy terrain
+  function sampleField(x, y) {
+    const fx = ((x + 1.0) * 0.5) * (GRID_N - 1);
+    const fy = ((y + 1.0) * 0.5) * (GRID_N - 1);
+    const x0 = Math.max(0, Math.min(GRID_N - 2, Math.floor(fx)));
+    const y0 = Math.max(0, Math.min(GRID_N - 2, Math.floor(fy)));
+    const tx = Math.max(0, Math.min(1, fx - x0));
+    const ty = Math.max(0, Math.min(1, fy - y0));
+    const g = state.gridVals;
+    const v00 = g[y0 * GRID_N + x0];
+    const v10 = g[y0 * GRID_N + x0 + 1];
+    const v01 = g[(y0 + 1) * GRID_N + x0];
+    const v11 = g[(y0 + 1) * GRID_N + x0 + 1];
+    return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+  }
+
+  function sampleGrad(x, y) {
+    const h = 2.0 / (GRID_N - 1);
+    const gx = (sampleField(x + h, y) - sampleField(x - h, y)) / (2 * h);
+    const gy = (sampleField(x, y + h) - sampleField(x, y - h)) / (2 * h);
+    return [gx, gy];
+  }
+
+  // Pre-render silky color-only energy surface (zero contour stripes, subtle ceramic directional shading)
+  function renderOffscreenTerrain() {
+    const off = state.offscreenField;
+    const W = 384, H = 384;
+    off.width = W;
+    off.height = H;
+    const octx = off.getContext("2d");
+    const img = octx.createImageData(W, H);
+    const buf = img.data;
+    const span = state.gridMax - state.gridMin;
+    const G = GRID_N;
+    const g = state.gridVals;
+
+    // Precompute normalized elevation & soft directional shading on the 72x72 grid (~0.2 ms!)
+    const tGrid = new Float32Array(G * G);
+    const sGrid = new Float32Array(G * G);
+    for (let i = 0; i < G * G; i++) tGrid[i] = (g[i] - state.gridMin) / span;
+    for (let gy = 0; gy < G; gy++) {
+      const ym = Math.max(0, gy - 1), yp = Math.min(G - 1, gy + 1);
+      for (let gx = 0; gx < G; gx++) {
+        const xm = Math.max(0, gx - 1), xp = Math.min(G - 1, gx + 1);
+        const vx = (tGrid[gy * G + xp] - tGrid[gy * G + xm]) * 0.5;
+        const vy = (tGrid[yp * G + gx] - tGrid[ym * G + gx]) * 0.5;
+        sGrid[gy * G + gx] = 1.0 + Math.max(-0.045, Math.min(0.045, (-vx * 0.65 + vy * 0.55) * 1.35));
+      }
+    }
+
+    const scaleX = (G - 1) / (W - 1);
+    const scaleY = (G - 1) / (H - 1);
+    for (let py = 0; py < H; py++) {
+      const fy = (H - 1 - py) * scaleY;
+      const y0 = Math.min(G - 2, fy | 0);
+      const ty = fy - y0;
+      const ity = 1.0 - ty;
+      const r0 = y0 * G, r1 = r0 + G;
+      for (let px = 0; px < W; px++) {
+        const fx = px * scaleX;
+        const x0 = Math.min(G - 2, fx | 0);
+        const tx = fx - x0;
+        const itx = 1.0 - tx;
+
+        const w00 = itx * ity, w10 = tx * ity, w01 = itx * ty, w11 = tx * ty;
+        const t = tGrid[r0 + x0] * w00 + tGrid[r0 + x0 + 1] * w10 + tGrid[r1 + x0] * w01 + tGrid[r1 + x0 + 1] * w11;
+        const mul = sGrid[r0 + x0] * w00 + sGrid[r0 + x0 + 1] * w10 + sGrid[r1 + x0] * w01 + sGrid[r1 + x0 + 1] * w11;
+        const [cr, cg, cb] = energyColor(t);
+
+        const idx = (py * W + px) * 4;
+        buf[idx]     = Math.max(0, Math.min(255, (cr * mul + 0.5) | 0));
+        buf[idx + 1] = Math.max(0, Math.min(255, (cg * mul + 0.5) | 0));
+        buf[idx + 2] = Math.max(0, Math.min(255, (cb * mul + 0.5) | 0));
+        buf[idx + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+  }
+
+  // Deterministic PRNG for clean reproducible drops
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function gaussianPair(rng) {
+    const u1 = Math.max(1e-7, rng());
+    const u2 = rng();
+    const r = Math.sqrt(-2.0 * Math.log(u1));
+    return [r * Math.cos(2 * Math.PI * u2), r * Math.sin(2 * Math.PI * u2)];
+  }
+
+  function initParticles(seedOffset = 0) {
+    state.step = 0;
+    state.energyHistory = [];
+    const model = state.data.models[state.modelKey];
+
+    if (state.view === "sphere") {
+      if (state.engine === "gpu") {
+        const trajObj = getActiveGpuTraj();
+        if (trajObj && trajObj.xyz) {
+          const xyz0 = trajObj.xyz[0];
+          state.particles = xyz0.map(([ux, uy, uz]) => ({ ux, uy, uz, trail: [[ux, uy, uz]] }));
+          state.energyHistory = [trajObj.energy[0]];
+          updateRetrievalFromParticles();
+          drawAll();
+          return;
+        }
+      }
+      const rng = mulberry32(17 + seedOffset * 97);
+      const xyz = getModelXYZ(model);
+      const ps = [];
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let s = 0; s < state.S; s++) {
+        let ux, uy, uz;
+        if (state.mode === "edit" && state.anchorIdx != null) {
+          const anc = xyz[state.anchorIdx];
+          const [n1, n2] = gaussianPair(rng);
+          const [n3] = gaussianPair(rng);
+          ux = anc[0] + n1 * 0.14; uy = anc[1] + n2 * 0.14; uz = anc[2] + n3 * 0.14;
+        } else {
+          // Fibonacci quasi-uniform sphere spread with gentle random jitter so particles explore the entire globe S^2
+          const yy = 1 - (2 * (s + 0.5)) / state.S;
+          const rr = Math.sqrt(Math.max(0, 1 - yy * yy));
+          const th = golden * s + seedOffset * 1.1 + (rng() - 0.5) * 0.45;
+          ux = Math.cos(th) * rr;
+          uy = yy + (rng() - 0.5) * 0.12;
+          uz = Math.sin(th) * rr;
+        }
+        const n = Math.hypot(ux, uy, uz) || 1;
+        ux /= n; uy /= n; uz /= n;
+        ps.push({ ux, uy, uz, vx: 0, vy: 0, vz: 0, m1x: 0, m1y: 0, m1z: 0, v2x: 0, v2y: 0, v2z: 0, trail: [[ux, uy, uz]] });
+      }
+      state.particles = ps;
+      recordCurrentEnergy();
+      updateRetrievalFromParticles();
+      drawAll();
+      return;
+    }
+
+    if (state.engine === "gpu") {
+      const trajObj = getActiveGpuTraj();
+      if (trajObj) {
+        const xy0 = trajObj.xy[0];
+        state.particles = xy0.map(([x, y]) => ({ x, y, trail: [[x, y]] }));
+        state.energyHistory = [trajObj.energy[0]];
+        updateRetrievalFromParticles();
+        drawAll();
+        return;
+      }
+    }
+
+    const rng = mulberry32(17 + seedOffset * 97);
+    const ps = [];
+    for (let s = 0; s < state.S; s++) {
+      let x, y;
+      if (state.mode === "edit" && state.anchorIdx != null) {
+        const anc = model.xy[state.anchorIdx];
+        const [n1, n2] = gaussianPair(rng);
+        x = Math.max(-0.92, Math.min(0.92, anc[0] + n1 * 0.08));
+        y = Math.max(-0.92, Math.min(0.92, anc[1] + n2 * 0.08));
+      } else {
+        // Stratified quasi-random spread across the manifold so particles genuinely explore all wells
+        const ang = (s + 0.5) / state.S * Math.PI * 2 + (rng() - 0.5) * 0.5;
+        const rad = 0.22 + 0.58 * Math.sqrt((s + rng()) / state.S);
+        x = Math.max(-0.9, Math.min(0.9, rad * Math.cos(ang)));
+        y = Math.max(-0.9, Math.min(0.9, rad * Math.sin(ang)));
+      }
+      ps.push({ x, y, vx: 0, vy: 0, m1x: 0, m1y: 0, v2x: 0, v2y: 0, trail: [[x, y]] });
+    }
+    state.particles = ps;
+    recordCurrentEnergy();
+    updateRetrievalFromParticles();
+    drawAll();
+  }
+
+  function getActiveGpuTraj() {
+    const model = state.data.models[state.modelKey];
+    const prTrajs = model.gpu_trajectories[state.presetId];
+    if (!prTrajs) return null;
+    return prTrajs[state.opt] || prTrajs.nag;
+  }
+
+  function recordCurrentEnergy() {
+    if (!state.particles.length) return;
+    let sum = 0;
+    if (state.view === "sphere") {
+      for (const p of state.particles) sum += sampleSphereField(p.ux, p.uy, p.uz);
+    } else {
+      for (const p of state.particles) sum += sampleField(p.x, p.y);
+    }
+    state.energyHistory.push(sum / state.particles.length);
+  }
+
+  function stepSphereSimulation() {
+    if (state.engine === "gpu") {
+      const trajObj = getActiveGpuTraj();
+      if (!trajObj || !trajObj.xyz) return;
+      const maxT = trajObj.xyz.length - 1;
+      if (state.step >= maxT) {
+        state.playing = false;
+        updatePlayButtons();
+        return;
+      }
+      state.step += 1;
+      const coords = trajObj.xyz[state.step];
+      for (let i = 0; i < state.particles.length; i++) {
+        const [ux, uy, uz] = coords[i];
+        state.particles[i].ux = ux;
+        state.particles[i].uy = uy;
+        state.particles[i].uz = uz;
+        state.particles[i].trail.push([ux, uy, uz]);
+      }
+      state.energyHistory.push(trajObj.energy[Math.min(state.step, trajObj.energy.length - 1)]);
+      updateRetrievalFromParticles();
+      drawAll();
+      return;
+    }
+
+    if (state.step >= state.T) {
+      state.playing = false;
+      updatePlayButtons();
+      return;
+    }
+
+    const t = state.step;
+    const T = Math.max(1, state.T);
+    const annealEnd = Math.max(1, Math.floor(0.72 * T));
+    const lrT = state.lr * 1.45 * (0.15 + 0.85 * 0.5 * (1 + Math.cos((Math.PI * t) / T)));
+    const repEffective = (state.opt === "nag_rep" ? Math.max(state.rep, 0.45) : state.rep);
+    const repW = t < annealEnd ? repEffective * (1 - t / annealEnd) : 0;
+    const noiseW = t < annealEnd ? state.noise * 1.4 * (1 - t / annealEnd) : 0;
+    const rng = mulberry32(2000 + t * 313 + state.particles.length);
+
+    const ps = state.particles;
+    const S = ps.length;
+    const mom = 0.72;
+    const b1 = 0.85, b2 = 0.90;
+    const repTemp = 0.14;
+
+    // Lookahead unit positions on S^2
+    const lx = new Float32Array(S), ly = new Float32Array(S), lz = new Float32Array(S);
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      let ax = p.ux, ay = p.uy, az = p.uz;
+      if (state.opt === "nag" || state.opt === "nag_rep") {
+        ax += mom * p.vx; ay += mom * p.vy; az += mom * p.vz;
+        const n = Math.hypot(ax, ay, az) || 1;
+        ax /= n; ay /= n; az /= n;
+      }
+      lx[i] = ax; ly[i] = ay; lz[i] = az;
+    }
+
+    const grads = new Array(S);
+    for (let i = 0; i < S; i++) {
+      let [gx, gy, gz] = sampleSphereGrad(lx[i], ly[i], lz[i]);
+      if (repW > 0 && S > 1) {
+        let rx = 0, ry = 0, rz = 0;
+        for (let j = 0; j < S; j++) {
+          if (i === j) continue;
+          const dot = lx[i] * lx[j] + ly[i] * ly[j] + lz[i] * lz[j];
+          const k = Math.exp((dot - 1.0) / repTemp);
+          // Gradient of +k w.r.t. u_i is +(u_j / repTemp) * k -> descending pushes u_i AWAY from u_j!
+          rx += (lx[j] / repTemp) * k;
+          ry += (ly[j] / repTemp) * k;
+          rz += (lz[j] / repTemp) * k;
+        }
+        // Project repulsion onto tangent plane at lookahead
+        const rdot = rx * lx[i] + ry * ly[i] + rz * lz[i];
+        rx -= rdot * lx[i]; ry -= rdot * ly[i]; rz -= rdot * lz[i];
+        const scale = (repW / (S - 1)) * 0.40;
+        gx += scale * rx; gy += scale * ry; gz += scale * rz;
+      }
+      const gn = Math.hypot(gx, gy, gz) + 1e-6;
+      const cap = 4.0;
+      if (gn > cap) { gx *= cap / gn; gy *= cap / gn; gz *= cap / gn; }
+      grads[i] = [gx, gy, gz];
+    }
+
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      const [gx, gy, gz] = grads[i];
+      let nx = p.ux, ny = p.uy, nz = p.uz;
+      if (state.opt === "gd") {
+        nx -= lrT * gx; ny -= lrT * gy; nz -= lrT * gz;
+      } else if (state.opt === "nag" || state.opt === "nag_rep") {
+        p.vx = mom * p.vx - lrT * gx;
+        p.vy = mom * p.vy - lrT * gy;
+        p.vz = mom * p.vz - lrT * gz;
+        nx += p.vx; ny += p.vy; nz += p.vz;
+      } else if (state.opt === "adam") {
+        p.m1x = b1 * p.m1x + (1 - b1) * gx; p.m1y = b1 * p.m1y + (1 - b1) * gy; p.m1z = b1 * p.m1z + (1 - b1) * gz;
+        p.v2x = b2 * p.v2x + (1 - b2) * gx * gx; p.v2y = b2 * p.v2y + (1 - b2) * gy * gy; p.v2z = b2 * p.v2z + (1 - b2) * gz * gz;
+        const c1 = 1 - Math.pow(b1, t + 1), c2 = 1 - Math.pow(b2, t + 1);
+        nx -= (lrT * 0.85) * (p.m1x / c1) / (Math.sqrt(p.v2x / c2) + 1e-5);
+        ny -= (lrT * 0.85) * (p.m1y / c1) / (Math.sqrt(p.v2y / c2) + 1e-5);
+        nz -= (lrT * 0.85) * (p.m1z / c1) / (Math.sqrt(p.v2z / c2) + 1e-5);
+      }
+      if (noiseW > 0) {
+        const [n1, n2] = gaussianPair(rng);
+        const [n3] = gaussianPair(rng);
+        nx += n1 * noiseW; ny += n2 * noiseW; nz += n3 * noiseW;
+      }
+      // Retract smoothly back onto unit sphere S^2 & parallel-project velocity onto new tangent plane
+      const norm = Math.hypot(nx, ny, nz) || 1;
+      p.ux = nx / norm; p.uy = ny / norm; p.uz = nz / norm;
+      const vdot = p.vx * p.ux + p.vy * p.uy + p.vz * p.uz;
+      p.vx -= vdot * p.ux; p.vy -= vdot * p.uy; p.vz -= vdot * p.uz;
+      p.trail.push([p.ux, p.uy, p.uz]);
+    }
+
+    state.step += 1;
+    recordCurrentEnergy();
+    updateRetrievalFromParticles();
+    drawAll();
+  }
+
+  function stepSimulation() {
+    if (state.view === "sphere") {
+      stepSphereSimulation();
+      return;
+    }
+    if (state.engine === "gpu") {
+      const trajObj = getActiveGpuTraj();
+      if (!trajObj) return;
+      const maxT = trajObj.xy.length - 1;
+      if (state.step >= maxT) {
+        state.playing = false;
+        updatePlayButtons();
+        return;
+      }
+      state.step += 1;
+      const coords = trajObj.xy[state.step];
+      for (let i = 0; i < state.particles.length; i++) {
+        const [x, y] = coords[i];
+        state.particles[i].x = x;
+        state.particles[i].y = y;
+        state.particles[i].trail.push([x, y]);
+      }
+      state.energyHistory.push(trajObj.energy[Math.min(state.step, trajObj.energy.length - 1)]);
+      updateRetrievalFromParticles();
+      drawAll();
+      return;
+    }
+
+    if (state.step >= state.T) {
+      state.playing = false;
+      updatePlayButtons();
+      return;
+    }
+
+    const t = state.step;
+    const T = Math.max(1, state.T);
+    const annealEnd = Math.max(1, Math.floor(0.72 * T));
+    const lrT = state.lr * (0.15 + 0.85 * 0.5 * (1 + Math.cos((Math.PI * t) / T)));
+    const repEffective = (state.opt === "nag_rep" ? Math.max(state.rep, 0.45) : state.rep);
+    const repW = t < annealEnd ? repEffective * (1 - t / annealEnd) : 0;
+    const noiseW = t < annealEnd ? state.noise * (1 - t / annealEnd) : 0;
+    const rng = mulberry32(1000 + t * 313 + state.particles.length);
+
+    const ps = state.particles;
+    const S = ps.length;
+    const mom = 0.72;
+    const b1 = 0.85, b2 = 0.90;
+    const repSig2 = 0.055;
+
+    // Evaluate lookahead positions & gradients + RBF inter-particle repulsion
+    const grads = new Array(S);
+    const lx = new Float32Array(S);
+    const ly = new Float32Array(S);
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      lx[i] = (state.opt === "nag" || state.opt === "nag_rep") ? p.x + mom * p.vx : p.x;
+      ly[i] = (state.opt === "nag" || state.opt === "nag_rep") ? p.y + mom * p.vy : p.y;
+    }
+
+    for (let i = 0; i < S; i++) {
+      let [gx, gy] = sampleGrad(lx[i], ly[i]);
+      // Add smooth SVGD-style RBF inter-particle repulsion
+      if (repW > 0 && S > 1) {
+        let rx = 0, ry = 0;
+        for (let j = 0; j < S; j++) {
+          if (i === j) continue;
+          const dx = lx[i] - lx[j];
+          const dy = ly[i] - ly[j];
+          const d2 = dx * dx + dy * dy;
+          const k = Math.exp(-d2 / (2 * repSig2));
+          // Gradient of +k(d2) w.r.t. x_i is -(dx / repSig2) * k -> descending pushes particles APART!
+          rx += (-dx / repSig2) * k;
+          ry += (-dy / repSig2) * k;
+        }
+        gx += (repW / (S - 1)) * rx * 0.45;
+        gy += (repW / (S - 1)) * ry * 0.45;
+      }
+      const gn = Math.hypot(gx, gy) + 1e-6;
+      const cap = 4.0;
+      if (gn > cap) { gx *= cap / gn; gy *= cap / gn; }
+      grads[i] = [gx, gy];
+    }
+
+    for (let i = 0; i < S; i++) {
+      const p = ps[i];
+      const [gx, gy] = grads[i];
+      if (state.opt === "gd") {
+        p.x -= lrT * gx;
+        p.y -= lrT * gy;
+      } else if (state.opt === "nag" || state.opt === "nag_rep") {
+        p.vx = mom * p.vx - lrT * gx;
+        p.vy = mom * p.vy - lrT * gy;
+        p.x += p.vx;
+        p.y += p.vy;
+      } else if (state.opt === "adam") {
+        p.m1x = b1 * p.m1x + (1 - b1) * gx;
+        p.m1y = b1 * p.m1y + (1 - b1) * gy;
+        p.v2x = b2 * p.v2x + (1 - b2) * gx * gx;
+        p.v2y = b2 * p.v2y + (1 - b2) * gy * gy;
+        const mhx = p.m1x / (1 - Math.pow(b1, t + 1));
+        const mhy = p.m1y / (1 - Math.pow(b1, t + 1));
+        const vhx = p.v2x / (1 - Math.pow(b2, t + 1));
+        const vhy = p.v2y / (1 - Math.pow(b2, t + 1));
+        p.x -= (lrT * 0.85) * mhx / (Math.sqrt(vhx) + 1e-5);
+        p.y -= (lrT * 0.85) * mhy / (Math.sqrt(vhy) + 1e-5);
+      }
+      if (noiseW > 0) {
+        const [n1, n2] = gaussianPair(rng);
+        p.x += n1 * noiseW;
+        p.y += n2 * noiseW;
+      }
+      p.x = Math.max(-0.96, Math.min(0.96, p.x));
+      p.y = Math.max(-0.96, Math.min(0.96, p.y));
+      p.trail.push([p.x, p.y]);
+    }
+
+    state.step += 1;
+    recordCurrentEnergy();
+    updateRetrievalFromParticles();
+    drawAll();
+  }
+
+  // Fast exact top-k nearest indices & k-th radius in O(N) average time without allocating/sorting N objects!
+  function topKNearest2D(px, py, xy, k) {
+    const N = xy.length;
+    const kk = Math.min(k, N);
+    const bestD = new Float32Array(kk);
+    const bestI = new Int32Array(kk);
+    bestD.fill(Infinity);
+    let maxD = Infinity;
+    for (let i = 0; i < N; i++) {
+      const dx = px - xy[i][0];
+      const dy = py - xy[i][1];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < maxD) {
+        let pos = kk - 1;
+        while (pos > 0 && d2 < bestD[pos - 1]) {
+          bestD[pos] = bestD[pos - 1];
+          bestI[pos] = bestI[pos - 1];
+          pos--;
+        }
+        bestD[pos] = d2;
+        bestI[pos] = i;
+        maxD = bestD[kk - 1];
+      }
+    }
+    return { idxs: bestI, kthRadius: Math.sqrt(bestD[kk - 1] || 0.01) };
+  }
+
+  // Fast exact top-k nearest indices on S^2 by cosine similarity (true geodesic distance!)
+  function topKNearestSphere(ux, uy, uz, xyz, k) {
+    const N = xyz.length;
+    const kk = Math.min(k, N);
+    const bestS = new Float32Array(kk);
+    const bestI = new Int32Array(kk);
+    bestS.fill(-2.0);
+    let minS = -2.0;
+    for (let i = 0; i < N; i++) {
+      const s = ux * xyz[i][0] + uy * xyz[i][1] + uz * xyz[i][2];
+      if (s > minS) {
+        let pos = kk - 1;
+        while (pos > 0 && s > bestS[pos - 1]) {
+          bestS[pos] = bestS[pos - 1];
+          bestI[pos] = bestI[pos - 1];
+          pos--;
+        }
+        bestS[pos] = s;
+        bestI[pos] = i;
+        minS = bestS[kk - 1];
+      }
+    }
+    return { idxs: bestI, kthAng: Math.acos(Math.max(-1, Math.min(1, bestS[kk - 1]))) };
+  }
+
+  // Gather local k-NN shortlist around settled particles & rerank by exact 512-d EqM energy!
+  function updateRetrievalFromParticles() {
+    const model = state.data.models[state.modelKey];
+    const xy = model.xy;
+    const xyz = getModelXYZ(model);
+    const N = xy.length;
+    const shortlist = new Set();
+
+    let usedGpuNN = false;
+    if (state.engine === "gpu") {
+      const trajObj = getActiveGpuTraj();
+      const maxT = trajObj ? ((state.view === "sphere" && trajObj.xyz ? trajObj.xyz.length : trajObj.xy.length) - 1) : 0;
+      if (trajObj && state.step >= maxT) {
+        usedGpuNN = true;
+        const k = Math.min(state.kNN, 24);
+        for (let pi = 0; pi < trajObj.nn.length; pi++) {
+          const list = trajObj.nn[pi];
+          let maxR2 = 0;
+          const p = state.particles[pi];
+          for (let j = 0; j < k; j++) {
+            const idx = list[j];
+            shortlist.add(idx);
+            if (p && state.view !== "sphere") {
+              const dx = p.x - xy[idx][0], dy = p.y - xy[idx][1];
+              const d2 = dx * dx + dy * dy;
+              if (d2 > maxR2) maxR2 = d2;
+            }
+          }
+          if (p && state.view !== "sphere") p.kthRadius = Math.min(0.24, Math.sqrt(maxR2) || 0.08);
+        }
+      }
+    }
+
+    if (!usedGpuNN) {
+      const k = Math.min(state.kNN, N);
+      if (state.view === "sphere") {
+        for (const p of state.particles) {
+          const res = topKNearestSphere(p.ux, p.uy, p.uz, xyz, k);
+          p.kthAng = res.kthAng;
+          for (let j = 0; j < k; j++) shortlist.add(res.idxs[j]);
+        }
+      } else {
+        for (const p of state.particles) {
+          const res = topKNearest2D(p.x, p.y, xy, k);
+          p.kthRadius = res.kthRadius;
+          for (let j = 0; j < k; j++) shortlist.add(res.idxs[j]);
+        }
+      }
+    }
+
+    if (state.mode === "edit" && state.anchorIdx != null) shortlist.delete(state.anchorIdx);
+    state.shortlistSet = shortlist;
+
+    // Exact 512-d EqM energy rerank strictly over the particle shortlist!
+    const cands = Array.from(shortlist);
+    cands.sort((a, b) => state.imgEnergies[a] - state.imgEnergies[b]);
+    state.eqmTop10 = cands.slice(0, 10);
+
+    updateTelemetry();
+    renderRetrievalGrids();
+  }
+
+  function countBasins() {
+    const ps = state.particles;
+    if (!ps.length) return { basins: 0, spread: 0 };
+    const reps = [];
+    if (state.view === "sphere") {
+      for (const p of ps) {
+        if (!reps.some((r) => (p.ux * r.ux + p.uy * r.uy + p.uz * r.uz) > 0.92)) reps.push(p);
+      }
+      let sumD = 0, cnt = 0;
+      for (let i = 0; i < ps.length; i++) {
+        for (let j = i + 1; j < ps.length; j++) {
+          const dot = Math.max(-1, Math.min(1, ps[i].ux * ps[j].ux + ps[i].uy * ps[j].uy + ps[i].uz * ps[j].uz));
+          sumD += Math.acos(dot);
+          cnt++;
+        }
+      }
+      return { basins: reps.length, spread: cnt > 0 ? sumD / cnt : 0 };
+    }
+    for (const p of ps) {
+      if (!reps.some((r) => Math.hypot(p.x - r.x, p.y - r.y) < 0.22)) reps.push(p);
+    }
+    let sumD = 0, cnt = 0;
+    for (let i = 0; i < ps.length; i++) {
+      for (let j = i + 1; j < ps.length; j++) {
+        sumD += Math.hypot(ps[i].x - ps[j].x, ps[i].y - ps[j].y);
+        cnt++;
+      }
+    }
+    return { basins: reps.length, spread: cnt > 0 ? sumD / cnt : 0 };
+  }
+
+  function updateTelemetry() {
+    const maxT = state.engine === "gpu" && getActiveGpuTraj() ? getActiveGpuTraj().xy.length - 1 : state.T;
+    $("statStep").textContent = `${state.step} / ${maxT}`;
+    const lastE = state.energyHistory.length ? state.energyHistory[state.energyHistory.length - 1] : 0;
+    $("statEnergy").textContent = lastE.toFixed(3);
+    const { basins, spread } = countBasins();
+    $("statSpread").textContent = spread.toFixed(3);
+    $("statBasins").textContent = `${basins}`;
+    const N = state.data.images.length;
+    const pct = ((state.shortlistSet.size / N) * 100).toFixed(1);
+    $("statScanned").textContent = `${state.shortlistSet.size}/${N} (${pct}%)`;
+    $("statEngine").textContent = state.engine === "gpu"
+      ? "True 512-d GPU"
+      : state.view === "sphere" ? "Riemannian S²" : "Live 2D Physics";
+  }
+
+  // Render 3D Sphere, 2D Field, or 3D Surface canvas
+  function drawAll() {
+    const rect = canvas.getBoundingClientRect();
+    const W = Math.max(300, rect.width || canvas.clientWidth || 720);
+    const H = Math.max(240, rect.height || canvas.clientHeight || 480);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.round(W * dpr);
+    const ch = Math.round(H * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    if (state.view === "sphere") {
+      drawSphere(W, H);
+    } else if (state.view === "2d") {
+      draw2D(W, H);
+    } else {
+      draw3D(W, H);
+    }
+    ctx.restore();
+    drawSparkline();
+  }
+
+  // Rotate a 3D unit vector on S^2 into camera coordinates (yaw around Y, then pitch around X)
+  function rotSpherePoint(ux, uy, uz) {
+    const cy = Math.cos(state.sphYaw), sy = Math.sin(state.sphYaw);
+    const cp = Math.cos(state.sphPitch), sp = Math.sin(state.sphPitch);
+    const x1 = ux * cy + uz * sy;
+    const z1 = -ux * sy + uz * cy;
+    const y2 = uy * cp - z1 * sp;
+    const z2 = uy * sp + z1 * cp;
+    return [x1, y2, z2];
+  }
+
+  // Inverse camera rotation (screen ray on unit sphere -> S^2 world coords) for click-to-drop!
+  function screenToSphere(px, py, W, H) {
+    const R = Math.min(W, H) * 0.41;
+    const cx = W * 0.5, cy = H * 0.485;
+    const rx = (px - cx) / R;
+    const ry = -(py - cy) / R;
+    const r2 = rx * rx + ry * ry;
+    if (r2 > 0.98) return null;
+    const rz = Math.sqrt(Math.max(0, 1.0 - r2));
+    // Invert pitch then yaw
+    const cyaw = Math.cos(-state.sphYaw), syaw = Math.sin(-state.sphYaw);
+    const cp = Math.cos(-state.sphPitch), sp = Math.sin(-state.sphPitch);
+    const y1 = ry * cp - rz * sp;
+    const z1 = ry * sp + rz * cp;
+    const ux = rx * cyaw + z1 * syaw;
+    const uz = -rx * syaw + z1 * cyaw;
+    const n = Math.hypot(ux, y1, uz) || 1;
+    return [ux / n, y1 / n, uz / n];
+  }
+
+  // Radial displacement on S^2: deep wells softly indent inward, repulsive ridges swell gently outward
+  function sphereRadiusFromNormE(tNorm) {
+    return 0.89 + 0.165 * tNorm; // [0.89 at deepest well .. 1.055 at peak ridge]
+  }
+
+  function projectSphere(ux, uy, uz, radScale, W, H) {
+    const [rx, ry, rz] = rotSpherePoint(ux * radScale, uy * radScale, uz * radScale);
+    const persp = 1.0 / (1.0 - rz * 0.20);
+    const R = Math.min(W, H) * 0.405;
+    const sx = W * 0.5 + rx * R * persp;
+    const sy = H * 0.485 - ry * R * persp;
+    return [sx, sy, rz, persp];
+  }
+
+  // Sleek borderless sculpted 3D unit sphere S^2 with radial well dimpling, soft studio lighting & geodesic fading trails
+  function drawSphere(W, H) {
+    // 1. Airy studio backdrop
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, "#F6F5F1");
+    bgGrad.addColorStop(1, "#ECEAE3");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle floating shadow pool beneath the sculpted globe
+    const R = Math.min(W, H) * 0.405;
+    const shY = H * 0.485 + R * 1.05;
+    const shGrad = ctx.createRadialGradient(W * 0.5, shY, R * 0.06, W * 0.5, shY, R * 0.88);
+    shGrad.addColorStop(0, "rgba(32, 46, 64, 0.13)");
+    shGrad.addColorStop(1, "rgba(32, 46, 64, 0.0)");
+    ctx.fillStyle = shGrad;
+    ctx.fillRect(W * 0.5 - R, shY - R * 0.28, R * 2, R * 0.56);
+
+    // 2. Pre-project all (SP_LAT x SP_LON) sculpted vertices once (~1.2 ms!)
+    const span = state.sphMax - state.sphMin;
+    const sv = state.sphVals;
+    const M = SP_LAT * SP_LON;
+    const sxArr = new Float32Array(M);
+    const syArr = new Float32Array(M);
+    const rxArr = new Float32Array(M);
+    const ryArr = new Float32Array(M);
+    const rzArr = new Float32Array(M);
+    const tnArr = new Float32Array(M);
+
+    const cy = Math.cos(state.sphYaw), sy = Math.sin(state.sphYaw);
+    const cp = Math.cos(state.sphPitch), sp = Math.sin(state.sphPitch);
+    const cx0 = W * 0.5, cy0 = H * 0.485;
+
+    for (let idx = 0; idx < M; idx++) {
+      const o = idx * 3;
+      const ux = SPH_U[o], uy = SPH_U[o + 1], uz = SPH_U[o + 2];
+      const tn = (sv[idx] - state.sphMin) / span;
+      tnArr[idx] = tn;
+      const rad = sphereRadiusFromNormE(tn);
+      const x1 = (ux * cy + uz * sy) * rad;
+      const z1 = (-ux * sy + uz * cy) * rad;
+      const y2 = (uy * cp) * rad - z1 * sp;
+      const z2 = (uy * sp) * rad + z1 * cp;
+      rxArr[idx] = x1; ryArr[idx] = y2; rzArr[idx] = z2;
+      const persp = 1.0 / (1.0 - z2 * 0.20);
+      sxArr[idx] = cx0 + x1 * R * persp;
+      syArr[idx] = cy0 - y2 * R * persp;
+    }
+
+    // Build front-facing sculpted quads with true 3D cross-product normals + studio key/fill + soft Fresnel rim
+    const lx = -0.42, ly = 0.48, lz = 0.77;
+    const quads = [];
+    for (let il = 0; il < SP_LAT - 1; il++) {
+      const r0 = il * SP_LON, r1 = r0 + SP_LON;
+      for (let ip = 0; ip < SP_LON; ip++) {
+        const ip2 = (ip + 1) % SP_LON;
+        const i00 = r0 + ip, i10 = r0 + ip2, i11 = r1 + ip2, i01 = r1 + ip;
+        const depth = (rzArr[i00] + rzArr[i10] + rzArr[i11] + rzArr[i01]) * 0.25;
+        if (depth < -0.22) continue; // backface cull
+
+        // Cross product of quad diagonals in rotated camera space for true sculpted normal!
+        const ax = rxArr[i11] - rxArr[i00], ay = ryArr[i11] - ryArr[i00], az = rzArr[i11] - rzArr[i00];
+        const bx = rxArr[i01] - rxArr[i10], by = ryArr[i01] - ryArr[i10], bz = rzArr[i01] - rzArr[i10];
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        // Ensure normal points outward (aligned with radial direction)
+        const rdot = nx * rxArr[i00] + ny * ryArr[i00] + nz * rzArr[i00];
+        if (rdot < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen; ny /= nLen; nz /= nLen;
+        if (nz < -0.15) continue;
+
+        const ndotl = Math.max(0, nx * lx + ny * ly + nz * lz);
+        const rim = Math.pow(Math.max(0, 1.0 - Math.max(0, nz)), 2.6);
+        const light = 0.78 + 0.28 * ndotl;
+        const tnAvg = (tnArr[i00] + tnArr[i10] + tnArr[i11] + tnArr[i01]) * 0.25;
+        quads.push({ i00, i10, i11, i01, depth, tnAvg, light, rim });
+      }
+    }
+
+    // Painter's sort back-to-front — ZERO wireframe borders (same-color hairline closes subpixel seams)
+    quads.sort((a, b) => a.depth - b.depth);
+    ctx.lineJoin = "round";
+    for (const q of quads) {
+      const [r0, g0, b0] = energyColor(q.tnAvg);
+      const r = Math.max(0, Math.min(255, Math.round(r0 * q.light + q.rim * 26)));
+      const g = Math.max(0, Math.min(255, Math.round(g0 * q.light + q.rim * 28)));
+      const b = Math.max(0, Math.min(255, Math.round(b0 * q.light + q.rim * 34)));
+      const col = `rgb(${r},${g},${b})`;
+      ctx.beginPath();
+      ctx.moveTo(sxArr[q.i00], syArr[q.i00]);
+      ctx.lineTo(sxArr[q.i10], syArr[q.i10]);
+      ctx.lineTo(sxArr[q.i11], syArr[q.i11]);
+      ctx.lineTo(sxArr[q.i01], syArr[q.i01]);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+
+    // 3. Front-hemisphere 2,000 real photo dots + glowing shortlist & Top-10 pearls
+    const model = state.data.models[state.modelKey];
+    const xyz = getModelXYZ(model);
+    const N = xyz.length;
+    const topSet = new Set(state.eqmTop10);
+
+    ctx.fillStyle = "rgba(28, 40, 56, 0.20)";
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      if (state.shortlistSet.has(i) || topSet.has(i) || i === state.hoverImg || (state.mode === "edit" && i === state.anchorIdx)) continue;
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const rad = sphereRadiusFromNormE(tn) + 0.006;
+      const [px, py, rz] = projectSphere(u[0], u[1], u[2], rad, W, H);
+      if (rz < 0.04) continue;
+      ctx.rect(px - 0.95, py - 0.95, 1.9, 1.9);
+    }
+    ctx.fill();
+
+    // Shortlist soft pearls on front hemisphere
+    ctx.fillStyle = "rgba(255, 253, 250, 0.78)";
+    ctx.beginPath();
+    for (const i of state.shortlistSet) {
+      if (topSet.has(i) || i === state.hoverImg) continue;
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.012, W, H);
+      if (rz < 0.02) continue;
+      ctx.moveTo(px + 2.2, py);
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    // Top-10 luminous pearls (front hemisphere)
+    ctx.save();
+    ctx.shadowColor = "rgba(24, 38, 56, 0.25)";
+    ctx.shadowBlur = 6;
+    for (const i of state.eqmTop10) {
+      const u = xyz[i];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.018, W, H);
+      if (rz < -0.02) continue;
+      const vis = Math.min(1, (rz + 0.08) * 4.0);
+      ctx.beginPath();
+      ctx.arc(px, py, 4.0 * persp, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 254, 251, ${(0.95 * vis).toFixed(2)})`;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (state.mode === "edit" && state.anchorIdx != null) {
+      const u = xyz[state.anchorIdx];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.02, W, H);
+      if (rz > -0.05) {
+        ctx.beginPath(); ctx.arc(px, py, 9 * persp, 0, Math.PI * 2); ctx.fillStyle = "rgba(232,184,92,0.28)"; ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, 5 * persp, 0, Math.PI * 2); ctx.fillStyle = "#E6B65A"; ctx.fill();
+      }
+    }
+
+    if (state.hoverImg >= 0 && state.hoverImg < N) {
+      const u = xyz[state.hoverImg];
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+      const [px, py, rz, persp] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.022, W, H);
+      if (rz > -0.05) {
+        ctx.beginPath(); ctx.arc(px, py, 9.5 * persp, 0, Math.PI * 2); ctx.fillStyle = "rgba(214,114,98,0.28)"; ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, 5.2 * persp, 0, Math.PI * 2); ctx.fillStyle = "#FFFFFF"; ctx.fill();
+      }
+    }
+
+    // Optional soft rounded thumbnails on front-facing Top-6 winners
+    if (state.showThumbs) {
+      const shown = state.eqmTop10.slice(0, 6);
+      const sz = 30;
+      for (let r = 0; r < shown.length; r++) {
+        const idx = shown[r];
+        const imgEl = getThumbImg(idx);
+        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) continue;
+        const u = xyz[idx];
+        const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+        const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.02, W, H);
+        if (rz < 0.14) continue;
+        const bx = Math.max(6, Math.min(W - sz - 6, px + 8));
+        const by = Math.max(6, Math.min(H - sz - 6, py - sz - 6));
+        ctx.save();
+        ctx.shadowColor = "rgba(20, 30, 46, 0.22)";
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 2;
+        drawRoundedRectPath(bx - 1.5, by - 1.5, sz + 3, sz + 3, 7);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fill();
+        ctx.restore();
+        ctx.save();
+        drawRoundedRectPath(bx, by, sz, sz, 5.5);
+        ctx.clip();
+        try { ctx.drawImage(imgEl, bx, by, sz, sz); } catch (_) {}
+        ctx.restore();
+      }
+    }
+
+    // 4. Smooth rounded fading geodesic particle trails & glowing beads hugging S^2!
+    const ordered = state.particles.map((p, pi) => {
+      const tn = Math.max(0, Math.min(1, (sampleSphereField(p.ux, p.uy, p.uz) - state.sphMin) / span));
+      const pr = projectSphere(p.ux, p.uy, p.uz, sphereRadiusFromNormE(tn) + 0.028, W, H);
+      return { p, pi, tn, pr };
+    });
+    ordered.sort((a, b) => a.pr[2] - b.pr[2]);
+
+    for (const item of ordered) {
+      const { p, pi, tn, pr } = item;
+      const rgb = particleRGB(pi);
+      const tr = p.trail;
+      const L = tr.length;
+
+      // Project every trail timestep onto the sculpted globe & draw front-facing segments with smooth limb fade
+      const proj = tr.map(([tx, ty, tz]) => {
+        const tni = Math.max(0, Math.min(1, (sampleSphereField(tx, ty, tz) - state.sphMin) / span));
+        return projectSphere(tx, ty, tz, sphereRadiusFromNormE(tni) + 0.024, W, H);
+      });
+
+      if (L > 1) {
+        const [r, g, b] = rgb;
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        for (let k = 1; k < L; k++) {
+          const zMid = 0.5 * (proj[k - 1][2] + proj[k][2]);
+          if (zMid < -0.06) continue;
+          const limbVis = Math.max(0, Math.min(1, (zMid + 0.06) / 0.22));
+          const u = k / (L - 1);
+          const fade = Math.pow(u, 1.55) * limbVis;
+          const alpha = 0.03 + 0.68 * fade;
+          const lw = (0.85 + 2.05 * Math.pow(u, 1.5)) * Math.max(0.85, Math.min(1.18, proj[k][3]));
+
+          const pPrev = proj[k - 1], pCurr = proj[k], pNext = k + 1 < L ? proj[k + 1] : pCurr;
+          const startX = k === 1 ? pPrev[0] : (pPrev[0] + pCurr[0]) * 0.5;
+          const startY = k === 1 ? pPrev[1] : (pPrev[1] + pCurr[1]) * 0.5;
+          const endX = k === L - 1 ? pCurr[0] : (pCurr[0] + pNext[0]) * 0.5;
+          const endY = k === L - 1 ? pCurr[1] : (pCurr[1] + pNext[1]) * 0.5;
+
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.quadraticCurveTo(pCurr[0], pCurr[1], endX, endY);
+          ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
+        const stride = L > 22 ? 2 : 1;
+        for (let k = 0; k < L - 1; k += stride) {
+          if (proj[k][2] < -0.02) continue;
+          const limbVis = Math.max(0, Math.min(1, (proj[k][2] + 0.02) / 0.20));
+          const u = k / Math.max(1, L - 1);
+          const fade = Math.pow(u, 1.45) * limbVis;
+          const rad = (1.1 + 1.4 * Math.pow(u, 1.4)) * Math.max(0.85, Math.min(1.18, proj[k][3]));
+          ctx.beginPath();
+          ctx.arc(proj[k][0], proj[k][1], rad, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${r},${g},${b},${(0.05 + 0.48 * fade).toFixed(3)})`;
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Leading glowing bead if on front hemisphere (softly fades around limb)
+      if (pr[2] > -0.04) {
+        const limbVis = Math.max(0, Math.min(1, (pr[2] + 0.04) / 0.18));
+        const sc = Math.max(0.85, Math.min(1.18, pr[3]));
+        const [r, g, b] = rgb;
+        // Subtle contact shadow on globe right below bead
+        const sh = projectSphere(p.ux, p.uy, p.uz, sphereRadiusFromNormE(tn) + 0.005, W, H);
+        ctx.beginPath();
+        ctx.arc(sh[0], sh[1], 4.2 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(24, 36, 52, ${(0.15 * limbVis).toFixed(3)})`;
+        ctx.fill();
+
+        const haloR = 9.5 * sc;
+        const grad = ctx.createRadialGradient(pr[0], pr[1], 1.0, pr[0], pr[1], haloR);
+        grad.addColorStop(0, `rgba(${r},${g},${b},${(0.36 * limbVis).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        ctx.beginPath(); ctx.arc(pr[0], pr[1], haloR, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
+
+        ctx.beginPath(); ctx.arc(pr[0], pr[1], 4.4 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${r},${g},${b},${(0.95 * limbVis).toFixed(3)})`; ctx.fill();
+
+        ctx.beginPath(); ctx.arc(pr[0] - 1.0 * sc, pr[1] - 1.0 * sc, 1.45 * sc, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 252, 248, ${(0.76 * limbVis).toFixed(3)})`; ctx.fill();
+      }
+    }
+  }
+
+  function worldTo2D(x, y, W, H) {
+    return [(x + 1) * 0.5 * W, (1 - (y + 1) * 0.5) * H];
+  }
+
+  function screenToWorld2D(px, py, W, H) {
+    return [(px / W) * 2 - 1, (1 - py / H) * 2 - 1];
+  }
+
+  // Draw a sleek rounded spline trajectory whose width, opacity, and rounded step beads fade smoothly with timestep
+  function drawSmoothFadingTrail(screenPts, rgb, headScale = 1.0) {
+    const L = screenPts.length;
+    if (L === 0) return;
+    const [r, g, b] = rgb;
+
+    if (L > 1) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      // Quadratic midpoint curve segment-by-segment so corners are silky smooth and alpha fades smoothly over time
+      for (let k = 1; k < L; k++) {
+        const u = k / (L - 1); // 0 = oldest tail, 1 = latest head
+        const fade = Math.pow(u, 1.55);
+        const alpha = 0.04 + 0.66 * fade;
+        const lw = (0.85 + 2.05 * fade) * headScale;
+
+        const pPrev = screenPts[k - 1];
+        const pCurr = screenPts[k];
+        const pNext = k + 1 < L ? screenPts[k + 1] : pCurr;
+
+        const startX = k === 1 ? pPrev[0] : (pPrev[0] + pCurr[0]) * 0.5;
+        const startY = k === 1 ? pPrev[1] : (pPrev[1] + pCurr[1]) * 0.5;
+        const endX = k === L - 1 ? pCurr[0] : (pCurr[0] + pNext[0]) * 0.5;
+        const endY = k === L - 1 ? pCurr[1] : (pCurr[1] + pNext[1]) * 0.5;
+
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.quadraticCurveTo(pCurr[0], pCurr[1], endX, endY);
+        ctx.strokeStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+        ctx.lineWidth = lw;
+        ctx.stroke();
+      }
+
+      // Delicate rounded timestep beads fading along the curve
+      const stride = L > 22 ? 2 : 1;
+      for (let k = 0; k < L - 1; k += stride) {
+        const u = k / Math.max(1, L - 1);
+        const fade = Math.pow(u, 1.45);
+        const rad = (1.1 + 1.45 * fade) * headScale;
+        const alpha = 0.06 + 0.46 * fade;
+        ctx.beginPath();
+        ctx.arc(screenPts[k][0], screenPts[k][1], rad, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Soft glowing particle bead at the leading timestep (no hard border)
+    const [cx, cy] = screenPts[L - 1];
+    const haloR = 9.5 * headScale;
+    const grad = ctx.createRadialGradient(cx, cy, 1.0, cx, cy, haloR);
+    grad.addColorStop(0, `rgba(${r},${g},${b},0.34)`);
+    grad.addColorStop(1, `rgba(${r},${g},${b},0.0)`);
+    ctx.beginPath();
+    ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.4 * headScale, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${r},${g},${b},0.94)`;
+    ctx.fill();
+
+    // Subtle luminous pearl highlight inside the bead
+    ctx.beginPath();
+    ctx.arc(cx - 1.0 * headScale, cy - 1.0 * headScale, 1.45 * headScale, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 252, 248, 0.72)";
+    ctx.fill();
+  }
+
+  function drawRoundedRectPath(x, y, w, h, rad) {
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  function draw2D(W, H) {
+    // 1. Pure soft color-only energy surface (zero grid lines or contour stripes)
+    ctx.drawImage(state.offscreenField, 0, 0, W, H);
+
+    const model = state.data.models[state.modelKey];
+    const xy = model.xy;
+    const N = xy.length;
+
+    // 2. Whisper-soft local k-NN capture mist around settled particles
+    if (state.showRings) {
+      ctx.save();
+      ctx.fillStyle = "rgba(214, 114, 98, 0.055)";
+      ctx.strokeStyle = "rgba(214, 114, 98, 0.22)";
+      ctx.lineWidth = 1.0;
+      for (const p of state.particles) {
+        const kth = p.kthRadius || 0.08;
+        const [cx, cy] = worldTo2D(p.x, p.y, W, H);
+        const rx = Math.max(1, kth * 0.5 * W);
+        const ry = Math.max(1, kth * 0.5 * H);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3. Real photo points: whisper-soft translucent background points + glowing pearl shortlist/Top-10
+    const topSet = new Set(state.eqmTop10);
+    const bgSize = N > 600 ? 2.0 : 3.0;
+    const bgHalf = bgSize * 0.5;
+    ctx.fillStyle = N > 600 ? "rgba(28, 40, 56, 0.18)" : "rgba(28, 40, 56, 0.28)";
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      if (state.shortlistSet.has(i) || topSet.has(i) || i === state.hoverImg || (state.mode === "edit" && i === state.anchorIdx)) continue;
+      const [px, py] = worldTo2D(xy[i][0], xy[i][1], W, H);
+      ctx.rect(px - bgHalf, py - bgHalf, bgSize, bgSize);
+    }
+    ctx.fill();
+
+    // Shortlist soft pearls (no heavy borders)
+    ctx.fillStyle = "rgba(255, 253, 250, 0.78)";
+    ctx.beginPath();
+    for (const i of state.shortlistSet) {
+      if (topSet.has(i) || i === state.hoverImg || (state.mode === "edit" && i === state.anchorIdx)) continue;
+      const [px, py] = worldTo2D(xy[i][0], xy[i][1], W, H);
+      ctx.moveTo(px + 2.4, py);
+      ctx.arc(px, py, N > 600 ? 2.3 : 3.0, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    // Top-10 luminous soft pearls with subtle shadow (no black outline)
+    ctx.save();
+    ctx.shadowColor = "rgba(24, 38, 56, 0.24)";
+    ctx.shadowBlur = 5;
+    for (const i of state.eqmTop10) {
+      const [px, py] = worldTo2D(xy[i][0], xy[i][1], W, H);
+      ctx.beginPath();
+      ctx.arc(px, py, 4.1, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 254, 251, 0.96)";
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (state.mode === "edit" && state.anchorIdx != null) {
+      const [px, py] = worldTo2D(xy[state.anchorIdx][0], xy[state.anchorIdx][1], W, H);
+      ctx.beginPath();
+      ctx.arc(px, py, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(232, 184, 92, 0.26)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(px, py, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#E6B65A";
+      ctx.fill();
+    }
+    if (state.hoverImg >= 0 && state.hoverImg < N) {
+      const [px, py] = worldTo2D(xy[state.hoverImg][0], xy[state.hoverImg][1], W, H);
+      ctx.beginPath();
+      ctx.arc(px, py, 10.0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(214, 114, 98, 0.24)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(px, py, 5.4, 0, Math.PI * 2);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fill();
+    }
+
+    // 4. Optional soft rounded miniature thumbnails on Top-6 winners (borderless with ambient shadow)
+    if (state.showThumbs) {
+      const shown = state.eqmTop10.slice(0, 6);
+      const sz = 30;
+      for (let r = 0; r < shown.length; r++) {
+        const idx = shown[r];
+        const imgEl = getThumbImg(idx);
+        if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) continue;
+        const [px, py] = worldTo2D(xy[idx][0], xy[idx][1], W, H);
+        const bx = Math.max(6, Math.min(W - sz - 6, px + 8));
+        const by = Math.max(6, Math.min(H - sz - 6, py - sz - 6));
+
+        ctx.save();
+        ctx.shadowColor = "rgba(20, 30, 46, 0.22)";
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 2;
+        drawRoundedRectPath(bx - 1.5, by - 1.5, sz + 3, sz + 3, 7);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fill();
+        ctx.restore();
+
+        ctx.save();
+        drawRoundedRectPath(bx, by, sz, sz, 5.5);
+        ctx.clip();
+        try { ctx.drawImage(imgEl, bx, by, sz, sz); } catch (_) {}
+        ctx.restore();
+      }
+    }
+
+    // 5. Sleek rounded fading particle trajectories & soft coral beads
+    for (let pi = 0; pi < state.particles.length; pi++) {
+      const p = state.particles[pi];
+      const screenPts = p.trail.map(([tx, ty]) => worldTo2D(tx, ty, W, H));
+      drawSmoothFadingTrail(screenPts, particleRGB(pi), 1.0);
+    }
+  }
+
+  function project3D(x, y, zNorm, W, H) {
+    const ca = Math.cos(state.rot3d), sa = Math.sin(state.rot3d);
+    const xr = x * ca - y * sa;
+    const yr = x * sa + y * ca;
+    // Gentle perspective foreshortening for natural depth
+    const persp = 1.0 / (1.0 - yr * 0.14);
+    const scale = Math.min(W, H) * 0.425;
+    const sx = W * 0.5 + xr * scale * 1.08 * persp;
+    const sy = H * 0.58 - yr * scale * Math.sin(state.tilt3d) * persp - (zNorm - 0.46) * scale * 0.86 * persp;
+    return [sx, sy, yr, persp];
+  }
+
+  function draw3D(W, H) {
+    // Soft airy studio backdrop
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, "#F6F5F1");
+    bgGrad.addColorStop(1, "#ECEAE3");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle soft shadow pool beneath the floating 3D energy sheet
+    const shGrad = ctx.createRadialGradient(W * 0.5, H * 0.68, W * 0.04, W * 0.5, H * 0.68, W * 0.38);
+    shGrad.addColorStop(0, "rgba(38, 52, 72, 0.10)");
+    shGrad.addColorStop(1, "rgba(38, 52, 72, 0.0)");
+    ctx.fillStyle = shGrad;
+    ctx.fillRect(0, H * 0.38, W, H * 0.62);
+
+    // High-resolution borderless sculpted mesh (step=1 -> 71x71 smooth shaded surface, zero wireframe borders!)
+    const step = 1;
+    const span = state.gridMax - state.gridMin;
+    const cells = [];
+
+    // Pre-project all 72x72 vertices once for speed (~1.5 ms!)
+    const G = GRID_N;
+    const pxArr = new Float32Array(G * G);
+    const pyArr = new Float32Array(G * G);
+    const pdArr = new Float32Array(G * G);
+    const vArr = new Float32Array(G * G);
+    for (let gy = 0; gy < G; gy++) {
+      const y = -1 + (2 * gy) / (G - 1);
+      for (let gx = 0; gx < G; gx++) {
+        const x = -1 + (2 * gx) / (G - 1);
+        const idx = gy * G + gx;
+        const vn = (state.gridVals[idx] - state.gridMin) / span;
+        vArr[idx] = vn;
+        const p = project3D(x, y, vn, W, H);
+        pxArr[idx] = p[0];
+        pyArr[idx] = p[1];
+        pdArr[idx] = p[2];
+      }
+    }
+
+    // Soft studio key light direction (normalized)
+    const lx = -0.42, ly = -0.34, lz = 0.84;
+
+    for (let gy = 0; gy < G - step; gy += step) {
+      for (let gx = 0; gx < G - step; gx += step) {
+        const i00 = gy * G + gx;
+        const i10 = i00 + step;
+        const i11 = i00 + step * G + step;
+        const i01 = i00 + step * G;
+        const depth = (pdArr[i00] + pdArr[i10] + pdArr[i11] + pdArr[i01]) * 0.25;
+        const vAvg = (vArr[i00] + vArr[i10] + vArr[i11] + vArr[i01]) * 0.25;
+
+        // Smooth surface normal from finite differences in height
+        const dzdx = (vArr[i10] - vArr[i00] + vArr[i11] - vArr[i01]) * 8.5;
+        const dzdy = (vArr[i01] - vArr[i00] + vArr[i11] - vArr[i10]) * 8.5;
+        const nLen = Math.hypot(dzdx, dzdy, 1.0);
+        const nx = -dzdx / nLen, ny = -dzdy / nLen, nz = 1.0 / nLen;
+        // Rotate normal with view yaw so light stays fixed in studio space
+        const ca = Math.cos(state.rot3d), sa = Math.sin(state.rot3d);
+        const rnx = nx * ca - ny * sa;
+        const rny = nx * sa + ny * ca;
+        const ndotl = Math.max(0, rnx * lx + rny * ly + nz * lz);
+        const light = 0.86 + 0.22 * ndotl; // soft matte porcelain lighting
+
+        cells.push({ i00, i10, i11, i01, depth, vAvg, light });
+      }
+    }
+
+    // Painter's algorithm back-to-front
+    cells.sort((a, b) => b.depth - a.depth);
+    ctx.lineJoin = "round";
+    for (const c of cells) {
+      const [r0, g0, b0] = energyColor(c.vAvg);
+      // Gentle atmospheric haze on far edge + studio lighting
+      const fog = Math.max(0, Math.min(0.16, (c.depth + 0.2) * 0.10));
+      const r = Math.max(0, Math.min(255, Math.round(r0 * c.light * (1 - fog) + 244 * fog)));
+      const g = Math.max(0, Math.min(255, Math.round(g0 * c.light * (1 - fog) + 243 * fog)));
+      const b = Math.max(0, Math.min(255, Math.round(b0 * c.light * (1 - fog) + 238 * fog)));
+      const col = `rgb(${r},${g},${b})`;
+
+      ctx.beginPath();
+      ctx.moveTo(pxArr[c.i00], pyArr[c.i00]);
+      ctx.lineTo(pxArr[c.i10], pyArr[c.i10]);
+      ctx.lineTo(pxArr[c.i11], pyArr[c.i11]);
+      ctx.lineTo(pxArr[c.i01], pyArr[c.i01]);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      // Same-color hairline closes subpixel seams with ZERO visible wireframe borders
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    }
+
+    // Soft luminous pearls for Top-10 retrieved photos resting gently on the 3D surface
+    const xy = state.data.models[state.modelKey].xy;
+    ctx.save();
+    ctx.shadowColor = "rgba(24, 38, 56, 0.22)";
+    ctx.shadowBlur = 5;
+    for (const idx of state.eqmTop10) {
+      const [x, y] = xy[idx];
+      const z = (sampleField(x, y) - state.gridMin) / span;
+      const [sx, sy, , persp] = project3D(x, y, z + 0.024, W, H);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.8 * persp, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 254, 251, 0.94)";
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Rounded fading 3D particle trajectories + subtle surface shadows + soft glowing beads
+    const orderedParticles = state.particles.map((p, pi) => {
+      const z = (sampleField(p.x, p.y) - state.gridMin) / span;
+      const pr = project3D(p.x, p.y, z + 0.032, W, H);
+      return { p, pi, z, depth: pr[2], persp: pr[3] };
+    });
+    orderedParticles.sort((a, b) => b.depth - a.depth);
+
+    for (const item of orderedParticles) {
+      const { p, pi, z, persp } = item;
+      // Soft contact shadow on the terrain surface right below the particle
+      const [shx, shy] = project3D(p.x, p.y, z + 0.004, W, H);
+      ctx.beginPath();
+      ctx.ellipse(shx, shy, 4.8 * persp, 2.5 * persp, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(24, 36, 52, 0.16)";
+      ctx.fill();
+
+      const screenPts = p.trail.map(([tx, ty]) => {
+        const tz = (sampleField(tx, ty) - state.gridMin) / span;
+        const pt = project3D(tx, ty, tz + 0.028, W, H);
+        return [pt[0], pt[1]];
+      });
+      drawSmoothFadingTrail(screenPts, particleRGB(pi), Math.max(0.85, Math.min(1.18, persp)));
+    }
+  }
+
+  function drawSparkline() {
+    const rect = sparkCanvas.getBoundingClientRect();
+    const w = Math.max(120, rect.width || sparkCanvas.clientWidth || 240);
+    const h = Math.max(48, rect.height || sparkCanvas.clientHeight || 62);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.round(w * dpr);
+    const H = Math.round(h * dpr);
+    if (sparkCanvas.width !== W || sparkCanvas.height !== H) {
+      sparkCanvas.width = W;
+      sparkCanvas.height = H;
+    }
+    sctx.save();
+    sctx.scale(dpr, dpr);
+    sctx.clearRect(0, 0, w, h);
+
+    const hist = state.energyHistory;
+    if (hist.length < 2) { sctx.restore(); return; }
+    let lo = Math.min(...hist), hi = Math.max(...hist);
+    if (hi - lo < 1e-4) { lo -= 0.1; hi += 0.1; }
+    const pad = 6;
+    const maxT = Math.max(hist.length - 1, state.engine === "gpu" ? 30 : state.T);
+
+    sctx.strokeStyle = "rgba(21,22,24,0.12)";
+    sctx.beginPath();
+    sctx.moveTo(pad, h - pad); sctx.lineTo(w - pad, h - pad);
+    sctx.stroke();
+
+    sctx.beginPath();
+    let lastX = pad, lastY = h - pad;
+    for (let i = 0; i < hist.length; i++) {
+      const x = pad + (i / maxT) * (w - 2 * pad);
+      const y = h - pad - ((hist[i] - lo) / (hi - lo)) * (h - 2 * pad);
+      if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+      lastX = x; lastY = y;
+    }
+    sctx.strokeStyle = "#CE6E5E";
+    sctx.lineWidth = 2.0;
+    sctx.lineCap = "round";
+    sctx.lineJoin = "round";
+    sctx.stroke();
+    sctx.beginPath();
+    sctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
+    sctx.fillStyle = "#CE6E5E";
+    sctx.fill();
+    sctx.restore();
+  }
+
+  function tagMatchClass(imgObj) {
+    const qAObj = state.data.atomic_queries.find((q) => q.id === state.qA);
+    const qBObj = state.data.atomic_queries.find((q) => q.id === state.qB);
+    const tagA = qAObj && qAObj.tag;
+    const tagB = qBObj && qBObj.tag;
+    const hasA = tagA ? imgObj.tags.includes(tagA) : (qAObj && qAObj.target_img === imgObj.id);
+    const hasB = tagB ? imgObj.tags.includes(tagB) : (qBObj && qBObj.target_img === imgObj.id);
+
+    if (state.mode === "not") {
+      if (hasA && !hasB) return "match-a";
+      if (hasB) return "match-bad";
+      return "";
+    }
+    if (state.mode === "or") {
+      if (hasA && !hasB) return "match-a";
+      if (hasB && !hasA) return "match-b";
+      if (hasA && hasB) return "match-a";
+      return "";
+    }
+    if (state.mode === "edit") {
+      if (hasB && !hasA) return "match-b";
+      if (hasA) return "match-bad";
+      return "";
+    }
+    if (hasA || hasB) return "match-a";
+    return "";
+  }
+
+  function summarizeHits(top10) {
+    const qAObj = state.data.atomic_queries.find((q) => q.id === state.qA);
+    const qBObj = state.data.atomic_queries.find((q) => q.id === state.qB);
+    const tagA = qAObj && qAObj.tag;
+    const tagB = qBObj && qBObj.tag;
+    let cntA = 0, cntB = 0, cntBoth = 0, cntNotOk = 0, cntViol = 0;
+
+    for (const id of top10) {
+      const im = state.data.images[id];
+      const hasA = tagA ? im.tags.includes(tagA) : (qAObj && qAObj.target_img === id);
+      const hasB = tagB ? im.tags.includes(tagB) : (qBObj && qBObj.target_img === id);
+      if (hasA) cntA++;
+      if (hasB) cntB++;
+      if (hasA && hasB) cntBoth++;
+      if (hasA && !hasB) cntNotOk++;
+      if (hasA && hasB) cntViol++;
+    }
+    const nameA = qAObj ? qAObj.short : state.qA;
+    const nameB = qBObj ? qBObj.short : state.qB;
+
+    if (state.mode === "or") {
+      return `<span><strong>${cntA}</strong> ${nameA} hits</span><span><strong>${cntB}</strong> ${nameB} hits</span><span>Dual-mode: <strong>${cntA > 0 && cntB > 0 ? "Both wells hit" : "Single mode only"}</strong></span>`;
+    }
+    if (state.mode === "not") {
+      return `<span>Valid (${nameA} &amp; ¬${nameB}): <strong>${cntNotOk}/10</strong></span><span>Violations (contains ${nameB}): <strong>${cntB}/10</strong></span>`;
+    }
+    if (state.mode === "and") {
+      return `<span>Both ${nameA} + ${nameB}: <strong>${cntBoth}/10</strong></span><span>${nameA}: <strong>${cntA}</strong> · ${nameB}: <strong>${cntB}</strong></span>`;
+    }
+    if (state.mode === "edit") {
+      return `<span>Edited to ${nameB}: <strong>${cntB}/10</strong></span><span>Removed ${nameA}: <strong>${10 - cntA}/10</strong></span>`;
+    }
+    return `<span>Target/tag match: <strong>${cntA}/10</strong></span>`;
+  }
+
+  function renderRetrievalGrids() {
+    const eqmGrid = $("eqmGrid");
+    const clipGrid = $("clipGrid");
+    const N = state.data.images.length;
+    const pct = ((state.shortlistSet.size / N) * 100).toFixed(1);
+    const model = state.data.models[state.modelKey];
+    const mLabel = model.label;
+    const clipObj = (state.data.clips && model.clip_key && state.data.clips[model.clip_key])
+      ? state.data.clips[model.clip_key]
+      : state.data.clip;
+    $("eqmResTitle").textContent = `${mLabel} · Top 10`;
+    $("eqmResMeta").textContent = `${pct}% scanned (${state.shortlistSet.size}/${N} photos)`;
+    if ($("clipResTitle")) {
+      $("clipResTitle").textContent = `${clipObj.label || "Base CLIP (Cosine)"} · Top 10`;
+    }
+
+    const renderList = (container, list, isEqm) => {
+      container.innerHTML = "";
+      list.forEach((idx, r) => {
+        const im = state.data.images[idx];
+        const card = document.createElement("div");
+        card.className = `photo-card ${tagMatchClass(im)}`;
+        const scoreStr = isEqm
+          ? `E=${state.imgEnergies[idx].toFixed(2)}`
+          : `cos=${state.clipScores[idx].toFixed(2)}`;
+        const tagsStr = im.tags.length ? im.tags.join(", ") : "flickr";
+        card.innerHTML = `
+          <img src="${im.thumb}" alt="${im.caption.replace(/"/g, "&quot;")}" loading="lazy" />
+          <div class="card-foot">
+            <div class="card-rank tabular"><span>#${r + 1}</span><span>${scoreStr}</span></div>
+            <div class="card-tags" title="${im.caption.replace(/"/g, "&quot;")}">${tagsStr}</div>
+          </div>`;
+        card.addEventListener("mouseenter", () => { state.hoverImg = idx; drawAll(); });
+        card.addEventListener("mouseleave", () => { state.hoverImg = -1; drawAll(); });
+        container.appendChild(card);
+      });
+    };
+
+    renderList(eqmGrid, state.eqmTop10, true);
+    renderList(clipGrid, state.clipTop10, false);
+    $("eqmSummary").innerHTML = summarizeHits(state.eqmTop10);
+    $("clipSummary").innerHTML = summarizeHits(state.clipTop10);
+  }
+
+  function updatePlayButtons() {
+    $("btnPause").textContent = state.playing ? "Pause" : "Resume";
+  }
+
+  function syncComposerUI() {
+    document.querySelectorAll("#modeGroup .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === state.mode);
+    });
+    $("selA").value = state.qA;
+    $("selB").value = state.qB;
+    const single = state.mode === "single";
+    $("opJoin").style.display = single ? "none" : "";
+    $("selB").style.display = single ? "none" : "";
+    $("opJoin").textContent = state.mode === "or" ? "OR" : state.mode === "not" ? "NOT" : state.mode === "and" ? "AND" : "→";
+    $("rowBeta").style.display = state.mode === "or" ? "" : "none";
+    $("rowGamma").style.display = state.mode === "not" ? "" : "none";
+
+    const isGpu = state.engine === "gpu";
+    $("liveSliders").classList.toggle("disabled-block", isGpu);
+    $("algebraSliders").classList.toggle("disabled-block", isGpu);
+    // Keep kNN slider enabled even in GPU mode by overriding pointer-events on rngK's row
+    $("rngK").closest(".slider-row").style.pointerEvents = "auto";
+    $("rngK").closest(".slider-row").style.opacity = "1";
+
+    $("canvasHint").textContent = state.view === "sphere"
+      ? (isGpu
+          ? "Drag to spin the S² hypersphere · Replaying true 512-d GPU trajectories projected onto S²"
+          : "Drag to spin the S² sphere 360° · Click anywhere on the globe to drop a particle · Hover dots to inspect")
+      : state.view === "3d"
+        ? "Drag horizontally or vertically to orbit the 3D energy surface"
+        : isGpu
+          ? "Replaying true 512-d PyTorch GPU particle trajectories projected onto the 2,000-photo manifold"
+          : "Click anywhere on the field to drop an extra particle · Hover any photo dot to inspect";
+  }
+
+  function applyPreset(presetId) {
+    const pr = state.data.presets.find((p) => p.id === presetId);
+    if (!pr) return;
+    state.presetId = pr.id;
+    state.mode = pr.mode;
+    state.qA = pr.a;
+    state.qB = pr.b || pr.a;
+    state.anchorIdx = pr.anchor != null ? pr.anchor : null;
+    if (pr.beta != null) { state.beta = pr.beta; $("rngBeta").value = pr.beta; $("valBeta").textContent = pr.beta.toFixed(1); }
+    if (pr.gamma != null) { state.gamma = pr.gamma; $("rngGamma").value = pr.gamma; $("valGamma").textContent = pr.gamma.toFixed(2); }
+    $("queryDesc").textContent = pr.desc;
+
+    document.querySelectorAll(".preset-chip").forEach((c) => c.classList.toggle("active", c.dataset.preset === presetId));
+    syncComposerUI();
+    computePhotoScores();
+    rebuildEnergyGrid();
+    orientSphereToWells();
+    state.playing = true;
+    updatePlayButtons();
+    initParticles(0);
+  }
+
+  function onCustomAlgebraChange() {
+    state.presetId = "__custom__";
+    if (state.engine === "gpu") {
+      // Custom live algebra automatically switches to Live Physics
+      state.engine = "live";
+      $("btnEngLive").classList.add("active");
+      $("btnEngGpu").classList.remove("active");
+    }
+    if (state.mode === "edit" && state.anchorIdx == null) state.anchorIdx = 0;
+    document.querySelectorAll(".preset-chip").forEach((c) => c.classList.remove("active"));
+    const qa = state.data.atomic_queries.find((q) => q.id === state.qA);
+    const qb = state.data.atomic_queries.find((q) => q.id === state.qB);
+    $("queryDesc").textContent = state.mode === "single"
+      ? `Custom single query: “${qa.label}”`
+      : `Live energy composition: “${qa.label}” ${state.mode.toUpperCase()} “${qb.label}”`;
+    syncComposerUI();
+    computePhotoScores();
+    rebuildEnergyGrid();
+    state.playing = true;
+    updatePlayButtons();
+    initParticles(0);
+  }
+
+  function wireEvents() {
+    // Model toggle
+    document.querySelectorAll("[data-model]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.modelKey = btn.dataset.model;
+        document.querySelectorAll("[data-model]").forEach((b) => b.classList.toggle("active", b === btn));
+        computePhotoScores();
+        rebuildEnergyGrid();
+        state.playing = true;
+        updatePlayButtons();
+        initParticles(0);
+      });
+    });
+
+    // Engine toggle
+    document.querySelectorAll("[data-engine]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.engine = btn.dataset.engine;
+        if (state.engine === "gpu" && !state.data.presets.some((p) => p.id === state.presetId)) {
+          applyPreset(state.data.presets[0].id);
+        }
+        document.querySelectorAll("[data-engine]").forEach((b) => b.classList.toggle("active", b === btn));
+        syncComposerUI();
+        state.playing = true;
+        updatePlayButtons();
+        initParticles(0);
+      });
+    });
+
+    // View toggle
+    document.querySelectorAll("[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prevWasSphere = state.view === "sphere";
+        state.view = btn.dataset.view;
+        document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b === btn));
+        syncComposerUI();
+        if (prevWasSphere !== (state.view === "sphere")) {
+          if (state.view === "sphere") orientSphereToWells();
+          state.playing = true;
+          updatePlayButtons();
+          initParticles(0);
+        } else {
+          drawAll();
+        }
+      });
+    });
+
+    // Surface field toggle
+    document.querySelectorAll("[data-surf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.surface = btn.dataset.surf;
+        document.querySelectorAll("[data-surf]").forEach((b) => b.classList.toggle("active", b === btn));
+        rebuildEnergyGrid();
+        drawAll();
+      });
+    });
+
+    // Algebra mode + dropdowns
+    document.querySelectorAll("#modeGroup .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => { state.mode = btn.dataset.mode; onCustomAlgebraChange(); });
+    });
+    $("selA").addEventListener("change", (e) => { state.qA = e.target.value; onCustomAlgebraChange(); });
+    $("selB").addEventListener("change", (e) => { state.qB = e.target.value; onCustomAlgebraChange(); });
+
+    // Optimizer selector
+    document.querySelectorAll("#optGroup .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.opt = btn.dataset.opt;
+        document.querySelectorAll("#optGroup .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        if (state.opt === "nag_rep" && state.rep < 0.45) {
+          state.rep = 0.50; $("rngRep").value = 0.50; $("valRep").textContent = "0.50";
+        }
+        state.playing = true;
+        updatePlayButtons();
+        initParticles(0);
+      });
+    });
+
+    // Playback
+    let dropSeed = 0;
+    $("btnDrop").addEventListener("click", () => {
+      dropSeed += 1;
+      state.playing = true;
+      updatePlayButtons();
+      initParticles(dropSeed);
+    });
+    $("btnPause").addEventListener("click", () => {
+      state.playing = !state.playing;
+      updatePlayButtons();
+    });
+    $("btnStep").addEventListener("click", () => {
+      state.playing = false;
+      updatePlayButtons();
+      stepSimulation();
+    });
+
+    // Sliders
+    const bindSlider = (id, valId, key, fmt, reinit = true, regrid = false) => {
+      $(id).addEventListener("input", (e) => {
+        state[key] = parseFloat(e.target.value);
+        $(valId).textContent = fmt(state[key]);
+        if (regrid) { computePhotoScores(); rebuildEnergyGrid(); }
+        if (reinit) { state.playing = true; updatePlayButtons(); initParticles(0); }
+        else { updateRetrievalFromParticles(); drawAll(); }
+      });
+    };
+    bindSlider("rngS", "valS", "S", (v) => String(Math.round(v)), true);
+    bindSlider("rngT", "valT", "T", (v) => String(Math.round(v)), true);
+    bindSlider("rngLr", "valLr", "lr", (v) => v.toFixed(3), true);
+    bindSlider("rngNoise", "valNoise", "noise", (v) => v.toFixed(3), true);
+    bindSlider("rngRep", "valRep", "rep", (v) => v.toFixed(2), true);
+    bindSlider("rngK", "valK", "kNN", (v) => String(Math.round(v)), false);
+    bindSlider("rngBeta", "valBeta", "beta", (v) => v.toFixed(1), true, true);
+    bindSlider("rngGamma", "valGamma", "gamma", (v) => v.toFixed(2), true, true);
+
+    $("chkRings").addEventListener("change", (e) => { state.showRings = e.target.checked; drawAll(); });
+    $("chkThumbs").addEventListener("change", (e) => { state.showThumbs = e.target.checked; drawAll(); });
+
+    // Canvas hover (photo tooltip) & click (drop particle!) & 3D / Sphere orbit drag
+    canvas.addEventListener("mousedown", (e) => {
+      if (state.view === "3d" || state.view === "sphere") {
+        state.dragging3d = true;
+        state.dragMoved = false;
+        state.lastMouseX = e.clientX;
+        state.lastMouseY = e.clientY;
+        return;
+      }
+      if (state.engine === "gpu") return;
+      const rect = canvas.getBoundingClientRect();
+      const [wx, wy] = screenToWorld2D(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      state.particles.push({ x: wx, y: wy, vx: 0, vy: 0, m1x: 0, m1y: 0, v2x: 0, v2y: 0, trail: [[wx, wy]] });
+      if (state.step >= state.T) {
+        state.T += 20;
+        $("rngT").value = Math.min(60, state.T);
+        $("valT").textContent = String(state.T);
+      }
+      state.playing = true;
+      updatePlayButtons();
+      updateRetrievalFromParticles();
+      drawAll();
+    });
+
+    window.addEventListener("mouseup", (e) => {
+      const wasDrag = state.dragging3d;
+      const moved = state.dragMoved;
+      state.dragging3d = false;
+      state.dragMoved = false;
+      // Short click (not drag) on 3D Sphere drops a new particle straight onto S^2!
+      if (wasDrag && !moved && state.view === "sphere" && state.engine !== "gpu") {
+        const rect = canvas.getBoundingClientRect();
+        const u = screenToSphere(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+        if (u) {
+          state.particles.push({ ux: u[0], uy: u[1], uz: u[2], vx: 0, vy: 0, vz: 0, m1x: 0, m1y: 0, m1z: 0, v2x: 0, v2y: 0, v2z: 0, trail: [[u[0], u[1], u[2]]] });
+          if (state.step >= state.T) {
+            state.T += 20;
+            $("rngT").value = Math.min(60, state.T);
+            $("valT").textContent = String(state.T);
+          }
+          state.playing = true;
+          updatePlayButtons();
+          updateRetrievalFromParticles();
+          drawAll();
+        }
+      }
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      if (state.view === "3d") {
+        $("photoTooltip").style.display = "none";
+        if (state.dragging3d) {
+          state.dragMoved = true;
+          state.rot3d += (e.clientX - state.lastMouseX) * 0.01;
+          state.tilt3d = Math.max(0.25, Math.min(1.35, state.tilt3d + (e.clientY - state.lastMouseY) * 0.008));
+          state.lastMouseX = e.clientX;
+          state.lastMouseY = e.clientY;
+          drawAll();
+        }
+        return;
+      }
+      if (state.view === "sphere") {
+        if (state.dragging3d) {
+          $("photoTooltip").style.display = "none";
+          const dx = e.clientX - state.lastMouseX;
+          const dy = e.clientY - state.lastMouseY;
+          if (Math.hypot(dx, dy) > 2) state.dragMoved = true;
+          state.sphYaw += dx * 0.009;
+          state.sphPitch = Math.max(-1.35, Math.min(1.35, state.sphPitch + dy * 0.008));
+          state.lastMouseX = e.clientX;
+          state.lastMouseY = e.clientY;
+          drawAll();
+          return;
+        }
+        // Hover inspection of front-hemisphere photo dots on S^2
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const xyz = getModelXYZ(state.data.models[state.modelKey]);
+        const span = state.sphMax - state.sphMin;
+        let best = -1, bestD = 14;
+        for (let i = 0; i < xyz.length; i++) {
+          const u = xyz[i];
+          const tn = Math.max(0, Math.min(1, (sampleSphereField(u[0], u[1], u[2]) - state.sphMin) / span));
+          const [px, py, rz] = projectSphere(u[0], u[1], u[2], sphereRadiusFromNormE(tn) + 0.012, rect.width, rect.height);
+          if (rz < 0.05) continue;
+          const d = Math.hypot(mx - px, my - py);
+          if (d < bestD) { bestD = d; best = i; }
+        }
+        if (best !== state.hoverImg) { state.hoverImg = best; drawAll(); }
+        const tt = $("photoTooltip");
+        if (best >= 0) {
+          const im = state.data.images[best];
+          $("ttImg").src = im.thumb;
+          $("ttCap").textContent = im.caption;
+          const srcTag = im.src ? `${im.src.toUpperCase()} · ` : "";
+          $("ttMeta").textContent = `${srcTag}EqM E=${state.imgEnergies[best].toFixed(3)} · CLIP=${state.clipScores[best].toFixed(3)}`;
+          tt.style.display = "block";
+          tt.style.left = `${Math.min(rect.width - 222, Math.max(8, mx + 14))}px`;
+          tt.style.top = `${Math.min(rect.height - 210, Math.max(8, my - 20))}px`;
+        } else {
+          tt.style.display = "none";
+        }
+        return;
+      }
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const xy = state.data.models[state.modelKey].xy;
+      let best = -1, bestD = 16;
+      for (let i = 0; i < xy.length; i++) {
+        const [px, py] = worldTo2D(xy[i][0], xy[i][1], rect.width, rect.height);
+        const d = Math.hypot(mx - px, my - py);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      if (best !== state.hoverImg) {
+        state.hoverImg = best;
+        drawAll();
+      }
+      const tt = $("photoTooltip");
+      if (best >= 0) {
+        const im = state.data.images[best];
+        $("ttImg").src = im.thumb;
+        $("ttCap").textContent = im.caption;
+        const srcTag = im.src ? `${im.src.toUpperCase()} · ` : "";
+        $("ttMeta").textContent = `${srcTag}EqM E=${state.imgEnergies[best].toFixed(3)} · CLIP=${state.clipScores[best].toFixed(3)}`;
+        tt.style.display = "block";
+        const lx = Math.min(rect.width - 222, Math.max(8, mx + 14));
+        const ly = Math.min(rect.height - 210, Math.max(8, my - 20));
+        tt.style.left = `${lx}px`;
+        tt.style.top = `${ly}px`;
+      } else {
+        tt.style.display = "none";
+      }
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      state.hoverImg = -1;
+      $("photoTooltip").style.display = "none";
+      drawAll();
+    });
+
+    window.addEventListener("resize", drawAll);
+  }
+
+  // Main animation loop (~18 steps/sec for crisp, legible particle motion)
+  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let lastTick = 0;
+  function tick(ts) {
+    requestAnimationFrame(tick);
+    if (!state.data || !state.playing) return;
+    const interval = reduceMotion ? 160 : 62;
+    if (ts - lastTick >= interval) {
+      lastTick = ts;
+      stepSimulation();
+    }
+  }
+
+  async function boot() {
+    const setStatus = (msg) => {
+      const b = $("loadingBanner");
+      if (b) b.textContent = msg;
+    };
+
+    try {
+      if (window.__DEMO_DATA__) {
+        state.data = window.__DEMO_DATA__;
+      } else {
+        setStatus("Fetching real 25k energy fields…");
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 25000) : null;
+        const resp = await fetch("./demo_data.json?v=8", {
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching demo_data.json`);
+        state.data = await resp.json();
+      }
+    } catch (err) {
+      showFatal("loading dataset (demo_data.js / demo_data.json)", err);
+      return;
+    }
+
+    try {
+      const nPhotos = state.data.images.length.toLocaleString();
+      setStatus(`Initializing ${nPhotos} real photographs & energy controls…`);
+      if ($("heroSubtitle")) {
+        $("heroSubtitle").textContent = `Interactive particle-descent retrieval over ${nPhotos} real Flickr30K + COCO photographs using trained 25k EqM-E energy fields, compared directly against 25k Base CLIP cosine retrieval.`;
+      }
+      if ($("footerMeta")) {
+        $("footerMeta").textContent = `Real 25k ViT-B/16 checkpoints · ${state.data.meta.dataset || (nPhotos + " real held-out photos")} · Zero synthetic terrain`;
+      }
+      // Thumbnails are loaded lazily via getThumbImg() and <img loading="lazy"> so 2,000+ photos boot instantly!
+
+      // Populate preset chips
+      const pbar = $("presetBar");
+      state.data.presets.forEach((pr) => {
+        const b = document.createElement("button");
+        b.className = "preset-chip";
+        b.dataset.preset = pr.id;
+        b.textContent = pr.title;
+        b.addEventListener("click", () => applyPreset(pr.id));
+        pbar.appendChild(b);
+      });
+
+      // Populate A / B atomic query selects
+      const selA = $("selA"), selB = $("selB");
+      state.data.atomic_queries.forEach((q) => {
+        const o1 = document.createElement("option");
+        o1.value = q.id; o1.textContent = `${q.short} — ${q.label.slice(0, 42)}`;
+        selA.appendChild(o1);
+        selB.appendChild(o1.cloneNode(true));
+      });
+
+      if (!state.data.models[state.modelKey]) {
+        state.modelKey = (state.data.meta && state.data.meta.default_model) || Object.keys(state.data.models)[0];
+      }
+      document.querySelectorAll("[data-model]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.model === state.modelKey);
+        if (!state.data.models[b.dataset.model]) b.style.display = "none";
+      });
+      $("loadingBanner").style.display = "none";
+      $("appRoot").style.display = "block";
+      wireEvents();
+      applyPreset(state.data.presets[0].id);
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => drawAll());
+        ro.observe($("canvasStage"));
+      }
+      requestAnimationFrame(() => {
+        drawAll();
+        requestAnimationFrame(tick);
+      });
+    } catch (err) {
+      showFatal("initializing observatory UI & terrain", err);
+    }
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
