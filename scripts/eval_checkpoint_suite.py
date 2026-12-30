@@ -981,7 +981,18 @@ def run_suite_editing(
                     + 0.35 * (z - z_anc[:, None, :]).pow(2).sum(dim=-1)
                 )
 
-            zp_ed = descend_with_optimizer(_e_edit, n_queries=Q_ed, dim=dim, device=device, opt_name="nag", n_particles=16, steps=30, lr=0.25, momentum=0.75, langevin_noise=0.15, init_z=z_anc, seed=seed)
+            zp_ed = eh.descend_particles(
+                _e_edit,
+                n_queries=Q_ed,
+                n_particles=12,
+                steps=25,
+                step_size=0.20,
+                momentum=0.70,
+                langevin_noise=0.15,
+                init_z=z_anc,
+                init_noise=0.15,
+                seed=seed,
+            )
             top_ed, u_ed = particle_ann_retrieve(
                 zp_ed, zi_g,
                 exact_energy_fn=lambda q, cand: (
