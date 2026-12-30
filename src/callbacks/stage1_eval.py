@@ -169,7 +169,9 @@ def _rerank_topk_directional(
     B_top = S_fast.double().gather(1, top_idx)
     zB = (B_top - mu_b) / sd_b
     zL = (slow_scores.double() - mu_l) / sd_l
-    fused = (1.0 - alpha) * zB + alpha * zL + 1e6
+    fused_raw = (1.0 - alpha) * zB + alpha * zL
+    margin = float(S_fast.double().max().item() - fused_raw.min().item()) + 50.0
+    fused = fused_raw + margin
     out = S_fast.double().clone()
     out.scatter_(1, top_idx, fused)
     return out
@@ -193,7 +195,9 @@ def _rerank_topk_bidir(
     zB = (S_fast.double().gather(1, top_idx) - mu_b) / sd_b
     z1 = (slow_i2t.double() - mu_1) / sd_1
     z2 = (slow_t2i.double() - mu_2) / sd_2
-    fused = (1.0 - w_i2t - w_t2i) * zB + w_i2t * z1 + w_t2i * z2 + 1e6
+    fused_raw = (1.0 - w_i2t - w_t2i) * zB + w_i2t * z1 + w_t2i * z2
+    margin = float(S_fast.double().max().item() - fused_raw.min().item()) + 50.0
+    fused = fused_raw + margin
     out = S_fast.double().clone()
     out.scatter_(1, top_idx, fused)
     return out

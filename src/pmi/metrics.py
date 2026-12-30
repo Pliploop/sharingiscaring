@@ -131,8 +131,8 @@ def retrieval_metrics(
     mapping each caption to its media index in 0..N_media-1). Runs on `S.device` (GPU-accelerated if CUDA).
     """
     dev = S.device
-    dtype = torch.float32 if S.numel() > 2_000_000 else torch.float64
-    S = untie(S.detach().to(device=dev, dtype=dtype), seed=seed)
+    # Always rank in float64 (even COCO 5k x 25k is only ~1 GB in fp64) so reranking/tie-breaking never suffers fp32 ULP collapse!
+    S = untie(S.detach().to(device=dev, dtype=torch.float64), seed=seed)
     n_m, n_t = S.shape
     if owner is None:
         assert n_m == n_t, f"Square matrix expected when owner is None, got {S.shape}"
@@ -189,8 +189,10 @@ def rerank_bank_z(
     zL = (L.double() - mu_l) / sd_l
     k = min(k, B.size(1))
     top = torch.zeros_like(B, dtype=torch.bool).scatter_(1, B.topk(k, dim=1).indices, True)
-    fused = (1.0 - alpha) * zB + alpha * zL + 1e6
-    return torch.where(top, fused, B.double()).to(B.dtype)
+    fused_raw = (1.0 - alpha) * zB + alpha * zL
+    margin = float(B.double().max().item() - fused_raw.min().item()) + 50.0
+    fused = fused_raw + margin
+    return torch.where(top, fused, B.double())
 
 
 def _rankdata(x: np.ndarray) -> np.ndarray:

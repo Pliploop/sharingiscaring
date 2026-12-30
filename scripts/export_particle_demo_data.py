@@ -355,58 +355,66 @@ def main():
     ]
 
     base = Path("/gpfs/scratch/acw749/sharing_is_caring")
-    ckpts = {
-        "clip": ("Base CLIP (25k)", base / "stage1/clip-vitb-b128-25k-40693696/checkpoints/last.ckpt"),
-        "eqm_clip": ("EqM-CLIP v3 (25k, Sym+Det)", base / "stage2f/eqm_clip_sym_det-vitb-b128-25k-42270693/checkpoints/step-step=025000.ckpt"),
-        "eqm_pmi": ("EqM-PMI (25k, Zero InfoNCE)", base / "stage2f/eqm_mrepr_ema_let85_rand32-vitb-b128-25k-42142401/checkpoints/step-step=025000.ckpt"),
+    clip_ckpts = {
+        "clip_all5": ("Base CLIP · all5-multicap (20k)", base / "stage2g_datamix/clip-vitb-b128-50k-42336286/checkpoints/step-step=020000.ckpt"),
+        "clip_orig": ("Base CLIP · LAION/COYO (25k)", base / "stage1/clip-vitb-b128-25k-40693696/checkpoints/last.ckpt"),
+    }
+    eqm_ckpts = {
+        "eqm_clip_all5": ("EqM-CLIP v3 · all5-multicap (20k)", "clip_all5", base / "stage2g_datamix/eqm_clip_sym_det-vitb-b128-50k-42336287/checkpoints/step-step=020000.ckpt"),
+        "eqm_clip": ("EqM-CLIP v3 · LAION/COYO (25k)", "clip_orig", base / "stage2f/eqm_clip_sym_det-vitb-b128-25k-42270693/checkpoints/step-step=025000.ckpt"),
+        "eqm_pmi": ("EqM-PMI · LAION/COYO (25k, Zero InfoNCE)", "clip_orig", base / "stage2f/eqm_mrepr_ema_let85_rand32-vitb-b128-25k-42142401/checkpoints/step-step=025000.ckpt"),
     }
 
-    # 1. Encode Base CLIP (cosine reference for side-by-side comparison!)
-    print("Loading Base CLIP (25k)...", flush=True)
-    lit_clip = Stage1LitModule.load_from_checkpoint(str(ckpts["clip"][1]), map_location="cpu", compile_model=False).to(device).eval()
-    with torch.no_grad():
-        zi_clip = F.normalize(lit_clip.encode_images_list(imgs, batch_size=64).to(device, dtype=torch.float32), dim=-1)
-        zt_clip = F.normalize(lit_clip.encode_texts_list(q_texts, batch_size=64).to(device, dtype=torch.float32), dim=-1)
-        clip_atomic_sims = (zi_clip @ zt_clip.T).cpu().numpy()  # (N, Q)
+    # 1. Encode both Base CLIP references (matched data-mix cosine comparisons!)
+    clips_out = {}
+    for ckey, (clabel, cpath) in clip_ckpts.items():
+        print(f"Loading {clabel}...", flush=True)
+        lit_clip = Stage1LitModule.load_from_checkpoint(str(cpath), map_location="cpu", compile_model=False).to(device).eval()
+        with torch.no_grad():
+            zi_clip = F.normalize(lit_clip.encode_images_list(imgs, batch_size=64).to(device, dtype=torch.float32), dim=-1)
+            zt_clip = F.normalize(lit_clip.encode_texts_list(q_texts, batch_size=64).to(device, dtype=torch.float32), dim=-1)
+            clip_atomic_sims = (zi_clip @ zt_clip.T).cpu().numpy()  # (N, Q)
 
-    # Precompute exact CLIP Top-10 and score vectors for every preset (honest single-vector cosine arithmetic!)
-    clip_presets = {}
-    for pr in presets:
-        ia = q_id_to_idx[pr["a"]]
-        if pr["mode"] == "single":
-            q_vec = zt_clip[ia]
-            s = (zi_clip @ q_vec).cpu()
-        elif pr["mode"] == "or":
-            ib = q_id_to_idx[pr["b"]]
-            q_vec = F.normalize(zt_clip[ia] + zt_clip[ib], dim=-1)
-            s = (zi_clip @ q_vec).cpu()
-        elif pr["mode"] == "and":
-            ib = q_id_to_idx[pr["b"]]
-            q_vec = F.normalize(zt_clip[ia] + zt_clip[ib], dim=-1)
-            s = (zi_clip @ q_vec).cpu()
-        elif pr["mode"] == "not":
-            ib = q_id_to_idx[pr["b"]]
-            q_vec = F.normalize(zt_clip[ia] - pr.get("gamma", 0.75) * zt_clip[ib], dim=-1)
-            s = (zi_clip @ q_vec).cpu()
-        elif pr["mode"] == "edit":
-            ib = q_id_to_idx[pr["b"]]
-            anc = pr["anchor"]
-            q_vec = F.normalize(zi_clip[anc] + 0.75 * zt_clip[ib] - 0.75 * zt_clip[ia], dim=-1)
-            s = (zi_clip @ q_vec).cpu()
-            s[anc] = -1e9
-        top10 = s.topk(10).indices.tolist()
-        clip_presets[pr["id"]] = {
-            "top10": top10,
-            "scores": [round(float(v), 3) for v in s.tolist()],
+        clip_presets = {}
+        for pr in presets:
+            ia = q_id_to_idx[pr["a"]]
+            if pr["mode"] == "single":
+                q_vec = zt_clip[ia]
+                s = (zi_clip @ q_vec).cpu()
+            elif pr["mode"] in ("or", "and"):
+                ib = q_id_to_idx[pr["b"]]
+                q_vec = F.normalize(zt_clip[ia] + zt_clip[ib], dim=-1)
+                s = (zi_clip @ q_vec).cpu()
+            elif pr["mode"] == "not":
+                ib = q_id_to_idx[pr["b"]]
+                q_vec = F.normalize(zt_clip[ia] - pr.get("gamma", 0.75) * zt_clip[ib], dim=-1)
+                s = (zi_clip @ q_vec).cpu()
+            elif pr["mode"] == "edit":
+                ib = q_id_to_idx[pr["b"]]
+                anc = pr["anchor"]
+                q_vec = F.normalize(zi_clip[anc] + 0.75 * zt_clip[ib] - 0.75 * zt_clip[ia], dim=-1)
+                s = (zi_clip @ q_vec).cpu()
+                s[anc] = -1e9
+            top10 = s.topk(10).indices.tolist()
+            clip_presets[pr["id"]] = {
+                "top10": top10,
+                "scores": [round(float(v), 3) for v in s.tolist()],
+            }
+
+        clips_out[ckey] = {
+            "label": clabel,
+            "atomic_sims": {
+                atomic_queries[j]["id"]: [round(float(clip_atomic_sims[i, j]), 3) for i in range(N)]
+                for j in range(len(atomic_queries))
+            },
+            "presets": clip_presets,
         }
+        del lit_clip
+        torch.cuda.empty_cache()
 
-    del lit_clip
-    torch.cuda.empty_cache()
-
-    # 2. Export both EqM models (real 2D manifold, exact 512-d energies on all 240 photos, AND real 512-d GPU trajectories!)
+    # 2. Export all 3 EqM models (real 2D + S^2 sphere manifolds, exact 512-d energies, & real 512-d GPU trajectories!)
     models_out = {}
-    for mkey in ("eqm_clip", "eqm_pmi"):
-        mlabel, mpath = ckpts[mkey]
+    for mkey, (mlabel, matched_clip_key, mpath) in eqm_ckpts.items():
         print(f"Loading {mlabel}...", flush=True)
         lit = Stage1LitModule.load_from_checkpoint(str(mpath), map_location="cpu", compile_model=False).to(device).eval()
         eh: EqMEnergyHead = lit.net.energy_head
@@ -486,6 +494,7 @@ def main():
 
         models_out[mkey] = {
             "label": mlabel,
+            "clip_key": matched_clip_key,
             "xy": [[round(float(x), 3), round(float(y), 3)] for x, y in xy],
             "xyz": [[round(float(x), 3), round(float(y), 3), round(float(z), 3)] for x, y, z in xyz],
             "atomic_energies": {
@@ -501,19 +510,15 @@ def main():
         "meta": {
             "dataset": f"Flickr30K + COCO ({N:,} real held-out photos: {n_fl} Flickr30K + {n_co} COCO)",
             "n_images": N,
+            "default_model": "eqm_clip_all5",
             "models": {k: models_out[k]["label"] for k in models_out},
-            "clip_label": ckpts["clip"][0],
+            "clips": {k: clips_out[k]["label"] for k in clips_out},
         },
         "images": meta_imgs,
         "atomic_queries": atomic_queries,
         "presets": presets,
-        "clip": {
-            "atomic_sims": {
-                atomic_queries[j]["id"]: [round(float(clip_atomic_sims[i, j]), 3) for i in range(N)]
-                for j in range(len(atomic_queries))
-            },
-            "presets": clip_presets,
-        },
+        "clip": clips_out["clip_all5"],
+        "clips": clips_out,
         "models": models_out,
     }
 
