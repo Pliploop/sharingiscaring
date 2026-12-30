@@ -740,6 +740,13 @@ class MRePRConfig:
     eqm_pmi_min_ramp: float = 1.0  # Ramp threshold before enabling off-diagonal PMI multi-well sampling (post-warmup)
     w_eqm: float = 0.0  # Equilibrium Matching gradient-shaping loss weight on E_theta
     detach_enc_for_repr: bool = False
+    media_unimodal_only: bool = False  # T2 ablation: pure self-supervised visual EMA-LeT (zero text cond)
+    # T3 online PMI cosine-agreement fix (RDR-014): decoupled rolling queue prior + student-mined hard support
+    pmi_sparse_cosine_fix: bool = False
+    pmi_queue_size: int = 2048
+    pmi_prior_bank_k: int = 96
+    pmi_sparse_hard_k: int = 15
+    pmi_sparse_rand_k: int = 16
     media_mask_ratio_cm: tuple[float, float] = (0.0, 0.5)  # masking applied to A_I in I->T
     mar_mask_b_min: float = 0.75  # heavy masking for B_I in T->I & I<->I
     static_mar_masks: bool = False  # fixed per-row MAR counts for zero-recompile torch.compile
@@ -803,6 +810,18 @@ class MultimodalRePR(nn.Module):
             if cfg.use_eqm_energy
             else None
         )
+
+        # Optional online rolling FIFO queue for decoupled large-bank PMI marginal + student-mined hard support (T3)
+        if cfg.pmi_sparse_cosine_fix:
+            Q = int(cfg.pmi_queue_size)
+            self.register_buffer("_pmi_q_zi", torch.zeros((Q, cfg.repr_dim), dtype=torch.float32), persistent=False)
+            self.register_buffer("_pmi_q_zt", torch.zeros((Q, cfg.repr_dim), dtype=torch.float32), persistent=False)
+            self.register_buffer("_pmi_q_mem", torch.zeros((Q, cfg.num_patches, cfg.enc_dim), dtype=torch.bfloat16), persistent=False)
+            self.register_buffer("_pmi_q_tids", torch.zeros((Q, cfg.max_text_len), dtype=torch.long), persistent=False)
+            self.register_buffer("_pmi_q_tmask", torch.zeros((Q, cfg.max_text_len), dtype=torch.bool), persistent=False)
+            self.register_buffer("_pmi_q_prior", torch.zeros((Q,), dtype=torch.float32), persistent=False)
+            self.register_buffer("_pmi_q_ptr", torch.zeros((), dtype=torch.long), persistent=False)
+            self.register_buffer("_pmi_q_fill", torch.zeros((), dtype=torch.long), persistent=False)
 
         # Generative teachers
         self.text_gen = DiscreteTextGenerator(
@@ -1118,6 +1137,184 @@ class MultimodalRePR(nn.Module):
                 blk.extend(rand_ids.tolist())
             blocks.append(blk)
         return torch.tensor([idx for b in blocks for idx in b], dtype=torch.long, device=device)
+
+    def _sparse_cosine_fix_pmi_loss(
+        self,
+        r_i: torch.Tensor,
+        r_t: torch.Tensor,
+        media_mem: torch.Tensor,
+        media_valid: torch.Tensor,
+        text_ids: torch.Tensor,
+        text_mask: torch.Tensor,
+        repr_weight_scale: float,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Online PMI Cosine-Agreement Fix (T3 / Codex audit): decoupled rolling large-bank marginal +
+        student-mined near-miss support from a 2,048-item FIFO queue + in-batch random coverage (ZERO InfoNCE).
+        """
+        cfg = self.cfg
+        B = r_i.size(0)
+        device = r_i.device
+        Q = int(cfg.pmi_queue_size)
+        K_prior = int(cfg.pmi_prior_bank_k)
+        K_hard = int(cfg.pmi_sparse_hard_k)
+        K_rand = min(int(cfg.pmi_sparse_rand_k), max(1, B - 1))
+        chunk = max(1, cfg.pmi_eval_chunk)
+        tau = max(cfg.kl_temp, 1e-4)
+
+        zi_cur = F.normalize(r_i.float(), dim=-1)
+        zt_cur = F.normalize(r_t.float(), dim=-1)
+        scale = self.log_repr_scale.exp().clamp(0.5, 100.0)
+        n_q = int(self._pmi_q_fill.item())
+
+        def _score_pairs_ar(m_mem: torch.Tensor, t_ids: torch.Tensor, t_msk: torch.Tensor) -> torch.Tensor:
+            """Score aligned (M,) image-caption pairs in no_grad chunks -> summed log p(t|x)."""
+            M = m_mem.size(0)
+            out = []
+            with torch.no_grad():
+                for s in range(0, M, chunk):
+                    e = min(M, s + chunk)
+                    lp = self.text_gen.ar_log_probs(
+                        t_ids[s:e], t_msk[s:e], media_mem=m_mem[s:e].to(dtype=media_mem.dtype), media_valid=None
+                    )
+                    out.append(lp.sum(dim=1).float())
+            return torch.cat(out, dim=0)
+
+        # Warm-up first ~2 steps until queue has enough disjoint reference images for K_prior
+        if n_q < max(K_prior, K_hard + 8):
+            with torch.no_grad():
+                # Compute in-batch leave-one-out prior over 32-blocks to seed queue priors cleanly
+                G = min(32, B)
+                perm = torch.randperm(B, device=device)
+                blk_t = perm.reshape(B // G, G).repeat_interleave(G, dim=0)  # (B, G)
+                flat_m = perm.repeat_interleave(G)
+                flat_t = blk_t.reshape(-1)
+                lp_blk = _score_pairs_ar(media_mem[flat_m], text_ids[flat_t], text_mask[flat_t]).double().reshape(B // G, G, G)
+                eye = torch.eye(G, dtype=torch.bool, device=device)[None]
+                prior_blk = torch.logsumexp(lp_blk.masked_fill(eye, -float("inf")), dim=1) - math.log(max(1, G - 1))
+                prior_cur = torch.empty((B,), device=device, dtype=torch.float32)
+                prior_cur[perm] = prior_blk.reshape(B).float()
+                pmi_blk = (lp_blk - prior_blk[:, None, :]).reshape(B, G).float()
+                # Push batch into queue
+                ptr = int(self._pmi_q_ptr.item())
+                idx_w = (torch.arange(B, device=device) + ptr) % Q
+                self._pmi_q_zi[idx_w] = zi_cur.detach()
+                self._pmi_q_zt[idx_w] = zt_cur.detach()
+                self._pmi_q_mem[idx_w] = media_mem.detach().to(torch.bfloat16)
+                self._pmi_q_tids[idx_w] = text_ids.detach()
+                self._pmi_q_tmask[idx_w] = text_mask.detach()
+                self._pmi_q_prior[idx_w] = prior_cur.detach()
+                self._pmi_q_ptr.fill_((ptr + B) % Q)
+                self._pmi_q_fill.fill_(min(Q, n_q + B))
+            pred_blk = scale * torch.einsum("bd,bcd->bc", zi_cur[perm], zt_cur[blk_t])
+            loss_warm = self._cm_repr_loss(pred_blk, pmi_blk, G)
+            return loss_warm, {
+                "pmi_i2t_pos": torch.diagonal(pmi_blk.reshape(B // G, G, G), dim1=1, dim2=2).mean().detach(),
+                "pmi_i2t_neg": pmi_blk.mean().detach(),
+            }
+
+        # 1. Decoupled K_prior-image disjoint marginal log p_ref(t_i) for current batch's B captions
+        with torch.no_grad():
+            ref_q_idx = torch.randperm(n_q, device=device)[:K_prior]
+            ref_mem = self._pmi_q_mem[ref_q_idx]  # (K_prior, N, D)
+            # Score (K_prior, B) pairs in chunks -> logsumexp over K_prior reference images
+            flat_rm = torch.arange(K_prior, device=device).repeat_interleave(B)
+            flat_ct = torch.arange(B, device=device).repeat(K_prior)
+            lp_ref = _score_pairs_ar(ref_mem[flat_rm], text_ids[flat_ct], text_mask[flat_ct]).double().reshape(K_prior, B)
+            prior_cur = (torch.logsumexp(lp_ref, dim=0) - math.log(K_prior)).float()  # (B,)
+
+            # Also score matched diagonal (x_i, t_i) once
+            lp_diag = _score_pairs_ar(media_mem, text_ids, text_mask)  # (B,)
+
+            # 2. Build I->T sparse support: [paired(1), student-nearest queue captions(K_hard), random batch captions(K_rand)]
+            sim_i2t_q = zi_cur.detach() @ self._pmi_q_zt[:n_q].T  # (B, n_q)
+            use_hard = repr_weight_scale >= cfg.block_mining_min_ramp
+            if use_hard:
+                hard_t_q = sim_i2t_q.topk(K_hard, dim=1).indices  # (B, K_hard)
+            else:
+                hard_t_q = torch.randint(0, n_q, (B, K_hard), device=device)
+
+            # Random off-diagonal batch captions
+            rand_scores_t = torch.rand((B, B), device=device)
+            rand_scores_t.fill_diagonal_(-1.0)
+            rand_t_b = rand_scores_t.topk(K_rand, dim=1).indices  # (B, K_rand)
+
+            # Score I->T queue hard captions + batch random captions
+            fm_h = torch.arange(B, device=device).repeat_interleave(K_hard)
+            ft_h = hard_t_q.reshape(-1)
+            lp_i2t_h = _score_pairs_ar(media_mem[fm_h], self._pmi_q_tids[ft_h], self._pmi_q_tmask[ft_h]).reshape(B, K_hard)
+            pmi_i2t_h = lp_i2t_h - self._pmi_q_prior[hard_t_q]
+
+            fm_r = torch.arange(B, device=device).repeat_interleave(K_rand)
+            ft_r = rand_t_b.reshape(-1)
+            lp_i2t_r = _score_pairs_ar(media_mem[fm_r], text_ids[ft_r], text_mask[ft_r]).reshape(B, K_rand)
+            pmi_i2t_r = lp_i2t_r - prior_cur[rand_t_b]
+
+            pmi_i2t_diag = (lp_diag - prior_cur).unsqueeze(1)  # (B, 1)
+            pmi_i2t_all = torch.cat([pmi_i2t_diag, pmi_i2t_h, pmi_i2t_r], dim=1)  # (B, 1 + K_hard + K_rand)
+
+            # 3. Build T->I sparse support: [paired(1), student-nearest queue images(K_hard), random batch images(K_rand)]
+            # Note: caption marginal prior_cur[i] cancels identically across candidate images for fixed caption t_i!
+            sim_t2i_q = zt_cur.detach() @ self._pmi_q_zi[:n_q].T  # (B, n_q)
+            if use_hard:
+                hard_i_q = sim_t2i_q.topk(K_hard, dim=1).indices  # (B, K_hard)
+            else:
+                hard_i_q = torch.randint(0, n_q, (B, K_hard), device=device)
+
+            rand_scores_i = torch.rand((B, B), device=device)
+            rand_scores_i.fill_diagonal_(-1.0)
+            rand_i_b = rand_scores_i.topk(K_rand, dim=1).indices  # (B, K_rand)
+
+            ft_ih = torch.arange(B, device=device).repeat_interleave(K_hard)
+            fm_ih = hard_i_q.reshape(-1)
+            lp_t2i_h = _score_pairs_ar(self._pmi_q_mem[fm_ih], text_ids[ft_ih], text_mask[ft_ih]).reshape(B, K_hard)
+
+            ft_ir = torch.arange(B, device=device).repeat_interleave(K_rand)
+            fm_ir = rand_i_b.reshape(-1)
+            lp_t2i_r = _score_pairs_ar(media_mem[fm_ir], text_ids[ft_ir], text_mask[ft_ir]).reshape(B, K_rand)
+
+            lp_t2i_all = torch.cat([lp_diag.unsqueeze(1), lp_t2i_h, lp_t2i_r], dim=1)  # (B, 1 + K_hard + K_rand)
+
+            q_i2t = F.softmax(pmi_i2t_all.float() / tau, dim=1)
+            q_t2i = F.softmax(lp_t2i_all.float() / tau, dim=1)
+
+        # 4. Student logits over exact matched sparse supports (gradient flows into live batch encoders!)
+        s_i2t_diag = (zi_cur * zt_cur).sum(dim=-1, keepdim=True)
+        s_i2t_h = torch.einsum("bd,bkd->bk", zi_cur, self._pmi_q_zt[hard_t_q])
+        s_i2t_r = torch.einsum("bd,bkd->bk", zi_cur, zt_cur[rand_t_b])
+        logits_i2t = scale * torch.cat([s_i2t_diag, s_i2t_h, s_i2t_r], dim=1)
+
+        s_t2i_diag = s_i2t_diag
+        s_t2i_h = torch.einsum("bd,bkd->bk", zt_cur, self._pmi_q_zi[hard_i_q])
+        s_t2i_r = torch.einsum("bd,bkd->bk", zt_cur, zi_cur[rand_i_b])
+        logits_t2i = scale * torch.cat([s_t2i_diag, s_t2i_h, s_t2i_r], dim=1)
+
+        loss_row = -(q_i2t * F.log_softmax(logits_i2t, dim=1)).sum(dim=1).mean()
+        loss_col = -(q_t2i * F.log_softmax(logits_t2i, dim=1)).sum(dim=1).mean()
+        loss = 0.5 * (loss_row + loss_col)
+
+        # 5. Update rolling FIFO queue strictly AFTER computing batch loss (zero self-leakage!)
+        with torch.no_grad():
+            ptr = int(self._pmi_q_ptr.item())
+            idx_w = (torch.arange(B, device=device) + ptr) % Q
+            self._pmi_q_zi[idx_w] = zi_cur.detach()
+            self._pmi_q_zt[idx_w] = zt_cur.detach()
+            self._pmi_q_mem[idx_w] = media_mem.detach().to(torch.bfloat16)
+            self._pmi_q_tids[idx_w] = text_ids.detach()
+            self._pmi_q_tmask[idx_w] = text_mask.detach()
+            self._pmi_q_prior[idx_w] = prior_cur.detach()
+            self._pmi_q_ptr.fill_((ptr + B) % Q)
+            self._pmi_q_fill.fill_(min(Q, n_q + B))
+
+            ent_i2t = (-(q_i2t * q_i2t.clamp_min(1e-9).log()).sum(dim=1)).exp().mean()
+            ent_t2i = (-(q_t2i * q_t2i.clamp_min(1e-9).log()).sum(dim=1)).exp().mean()
+            stats = {
+                "pmi_i2t_pos": pmi_i2t_diag.mean().detach(),
+                "pmi_i2t_neg": pmi_i2t_all[:, 1:].mean().detach(),
+                "pmi_diag_prob": (0.5 * (q_i2t[:, 0].mean() + q_t2i[:, 0].mean())).detach(),
+                "pmi_offdiag_mass": (1.0 - 0.5 * (q_i2t[:, 0].mean() + q_t2i[:, 0].mean())).detach(),
+                "pmi_eff_pos": (0.5 * (ent_i2t + ent_t2i)).detach(),
+            }
+        return loss, stats
 
     @torch.no_grad()
     def _build_unbiased_hybrid_block_perm(self, r_i: torch.Tensor, r_t: torch.Tensor, G: int) -> tuple[torch.Tensor, int]:
@@ -1465,19 +1662,22 @@ class MultimodalRePR(nn.Module):
                 loss_pixel_recon = F.mse_loss(pred_pix.float(), patches[~keep_ab].float())
                 losses["pixel_recon"] = loss_pixel_recon
 
-            drop_txt = torch.rand((B,), device=device) < cfg.cond_drop
-            txt_valid_drop = text_mask & (~drop_txt[:, None])
-            if cfg.t2i_full_mask:
-                # 100% masked Text->Image: 0 visible patches -> text must explain the whole image latent!
-                zero_enc = enc_b_full.new_zeros((B, N, cfg.enc_dim))
-                empty_keep = torch.zeros((B, N), dtype=torch.bool, device=device)
-                dec_bt = self.media_gen.decode_slots(zero_enc, empty_keep, text_mem=text_toks, text_valid=txt_valid_drop)
-                loss_mar_cond = self.media_gen.mar_loss(m_tgt, dec_bt, ~empty_keep)
+            if cfg.media_unimodal_only:
+                loss_gen_media = loss_mar_uni
             else:
-                dec_bt = self.media_gen.decode_slots(enc_b_full, keep_b, text_mem=text_toks, text_valid=txt_valid_drop)
-                loss_mar_cond = self.media_gen.mar_loss(m_tgt, dec_bt, ~keep_b)
+                drop_txt = torch.rand((B,), device=device) < cfg.cond_drop
+                txt_valid_drop = text_mask & (~drop_txt[:, None])
+                if cfg.t2i_full_mask:
+                    # 100% masked Text->Image: 0 visible patches -> text must explain the whole image latent!
+                    zero_enc = enc_b_full.new_zeros((B, N, cfg.enc_dim))
+                    empty_keep = torch.zeros((B, N), dtype=torch.bool, device=device)
+                    dec_bt = self.media_gen.decode_slots(zero_enc, empty_keep, text_mem=text_toks, text_valid=txt_valid_drop)
+                    loss_mar_cond = self.media_gen.mar_loss(m_tgt, dec_bt, ~empty_keep)
+                else:
+                    dec_bt = self.media_gen.decode_slots(enc_b_full, keep_b, text_mem=text_toks, text_valid=txt_valid_drop)
+                    loss_mar_cond = self.media_gen.mar_loss(m_tgt, dec_bt, ~keep_b)
 
-            loss_gen_media = 0.5 * (loss_mar_uni + loss_mar_cond)
+                loss_gen_media = 0.5 * (loss_mar_uni + loss_mar_cond)
         losses["gen_media"] = loss_gen_media
 
         # 4. Representation PMI Factorization (or matched InfoNCE control) Losses
@@ -1665,7 +1865,13 @@ class MultimodalRePR(nn.Module):
             # 4a. I -> T full-caption PMI regression / KL distillation
             loss_i2t = patches.new_zeros(())
             pmi_i2t_ref: torch.Tensor | None = None
-            if cfg.w_i2t > 0:
+            if cfg.w_i2t > 0 and cfg.pmi_sparse_cosine_fix:
+                loss_i2t, sp_stats = self._sparse_cosine_fix_pmi_loss(
+                    r_i, r_t, media_toks_cm.detach(), media_valid_cm, text_ids, text_mask, repr_weight_scale
+                )
+                losses["repr_scale"] = self.log_repr_scale.exp().detach()
+                losses.update(sp_stats)
+            elif cfg.w_i2t > 0:
                 pmi_i2t = self._estimate_i2t_pmi_pairs(
                     media_toks_ord,
                     media_valid_ord,

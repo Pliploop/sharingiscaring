@@ -604,6 +604,95 @@ def make_stage1_recipe(
             w_i2i=0.0,
             w_infonce=1.0,
         )
+    # T2 Component Ablations dissecting CoCa + EMA-LeT (CLIP+AR, CLIP+EMA-LeT, CLIP+Unimodal EMA-LeT)
+    if recipe == "coca_ar_only":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            text_head_type="discrete",
+            w_pixel_recon=0.0,
+            w_var_reg=0.0,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=0.0,
+            w_i2t=0.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+            w_infonce=1.0,
+        )
+    if recipe == "clip_ema_let_only":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_full_mask=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            repr_cosine=True,
+            w_gen_text=0.0,
+            w_gen_media=1.0,
+            w_i2t=0.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+            w_infonce=1.0,
+        )
+    if recipe == "clip_unimodal_ema_let":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_full_mask=True,
+            media_unimodal_only=True,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            repr_cosine=True,
+            w_gen_text=0.0,
+            w_gen_media=1.0,
+            w_i2t=0.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+            w_infonce=1.0,
+        )
+    # T3 Online Pure-PMI with Cosine-Agreement Fix (ZERO InfoNCE):
+    # Decoupled 96-image rolling queue marginal + 15 student-mined hard queue alternatives + 16 random batch coverage!
+    if recipe == "ema_let85_sparse_cosfix_symkl":
+        return "mrepr", MRePRConfig(
+            **shared_s1c,
+            media_target_dim=sz["enc_dim"],
+            media_head_type="let",
+            text_head_type="discrete",
+            online_ema_mode="let",
+            let_num_codes=4096,
+            let_kappa=16.0,
+            t2i_pmi_scale_mode="match_i2t",
+            t2i_full_mask=False,
+            w_pixel_recon=0.5,
+            w_var_reg=0.1,
+            pmi_sparse_cosine_fix=True,
+            pmi_queue_size=2048,
+            pmi_prior_bank_k=96,
+            pmi_sparse_hard_k=15,
+            pmi_sparse_rand_k=16,
+            block_mining_min_ramp=0.5,
+            pmi_norm="sum",
+            pmi_prior_mode="batch_lme",
+            repr_loss_type="sym_kl",
+            kl_temp=0.35,
+            repr_cosine=True,
+            w_gen_text=1.0,
+            w_gen_media=1.0,
+            w_i2t=1.0,
+            w_t2i=0.0,
+            w_i2i=0.0,
+            w_infonce=0.0,
+        )
     # Stage 2d Pure-PMI Recipes (RDR-010, ZERO InfoNCE, ZERO stopword lists):
     # Best of non-InfoNCE CoCa+EMA-LeT (Online EMA+LeT + 100%-masked T->I gen loss + w_t2i=0 + w_i2i=0),
     # fixing the SymKL-vs-MSE scale conflict (pure sym_kl, kl_temp=0.25) + label-free hybrid hard+random blocks!
